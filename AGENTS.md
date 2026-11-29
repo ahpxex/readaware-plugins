@@ -137,7 +137,12 @@ export default plugin;
   per operation — `discover`, `read`, `write`; write implies read, read
   implies discover.
 - `networkAccess`: required with `service:network` — canonical origins such
-  as `"https://api.example.com"`, or `["*"]`. Not allowed without it.
+  as `"https://api.example.com"`, or `["*"]`. Not allowed without it. Network
+  2.3 adds subdomain patterns such as `"https://*.cdn.example.com"` for hosts
+  that are numbered or rotate: any host below the suffix, never the suffix
+  itself (list it separately), with the wildcard only as the whole leftmost
+  label. A manifest using one requires `"network": "^2.3.0"`; the validator
+  accepts patterns once the release in `types/` ships Network 2.3.
 - `settings`: declarative fields rendered as the plugin's settings page
   (`text`, `textarea`, `number`, `time`, `select`, `toggle`, `checkbox`,
   `choice`, `secret`). `secret` values go to `ctx.services.secrets` under the
@@ -293,6 +298,8 @@ code, analytics or tracking, and remote code loading.
 - Using a capability without the permission that unlocks it, or declaring a
   permission the code never uses.
 - `service:network` without `networkAccess`, or with URLs that have paths.
+- A subdomain pattern expected to cover its apex: `https://*.example.com` does
+  not reach `https://example.com`.
 - Importing the contract with a value import, or importing host modules —
   only `import type` from `@readaware/plugin-api` exists at build time.
 - Doing work in `activate()` instead of in what it registers.

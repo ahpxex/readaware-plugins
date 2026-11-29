@@ -13,7 +13,8 @@
  *  - every manifest (and template/manifest.json) declares `requires` that the
  *    latest release satisfies, with the permission each capability needs, a
  *    `minAppVersion` no newer than that release, and `networkAccess` origins
- *    exactly when it uses `service:network` — what the app checks at install
+ *    (canonical origins, Network 2.3 subdomain patterns, or "*") exactly when
+ *    it uses `service:network` — what the app checks at install
  *  - every entry's folder exists with a manifest.json whose id/version/name
  *    match the registry listing; the entry module and any extra `files` exist
  *  - theme/font declarations (`ui:themes`) pass the same grammars the app
@@ -31,6 +32,47 @@ import semver from "semver";
 const ROOT = new URL("..", import.meta.url).pathname;
 const ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const RELEASE = JSON.parse(readFileSync(join(ROOT, "types/host-capabilities.json"), "utf8"));
+
+/** Network 2.3 added subdomain patterns to `networkAccess.origins`. */
+const SUBDOMAIN_ORIGINS_SINCE = "2.3.0";
+
+/**
+ * One `networkAccess.origins` entry under the app's grammar
+ * (packages/core/src/plugin-network-access.ts in ReadAware): "origin" for a
+ * canonical http(s) origin, "subdomains" for `scheme://*.domain.tld[:port]` —
+ * the wildcard only as the whole leftmost label, the suffix a domain of two or
+ * more labels and never an IP — or null.
+ */
+function networkOrigin(value) {
+  const canonical = (origin) => {
+    try {
+      const url = new URL(origin);
+      const ok =
+        ["http:", "https:"].includes(url.protocol) &&
+        !url.username &&
+        !url.password &&
+        url.pathname === "/" &&
+        !url.search &&
+        !url.hash &&
+        [url.origin, `${url.origin}/`].includes(origin);
+      return ok ? url : null;
+    } catch {
+      return null;
+    }
+  };
+  const wildcard = /^(https?):\/\/\*\./.exec(value);
+  if (!wildcard) return !value.includes("*") && canonical(value) ? "origin" : null;
+  const rest = `${wildcard[1]}://${value.slice(wildcard[0].length)}`;
+  const url = rest.includes("*") ? null : canonical(rest);
+  if (!url) return null;
+  const labels = url.hostname.split(".");
+  const domain =
+    labels.length >= 2 &&
+    labels.every(Boolean) &&
+    !url.hostname.startsWith("[") &&
+    !/^(0x[\da-f]*|\d+)$/i.test(labels[labels.length - 1]);
+  return domain ? "subdomains" : null;
+}
 const KNOWN_PERMISSIONS = new Set(RELEASE.permissions);
 const SEMVER = { includePrerelease: true };
 const SETTINGS_PATH_PATTERN =
@@ -253,19 +295,25 @@ function checkHostContract(where, manifest) {
   }
   const origins = manifest.networkAccess?.origins;
   if (declared.has("service:network")) {
-    const canonical = (origin) => {
-      try {
-        const url = new URL(origin);
-        return ["http:", "https:"].includes(url.protocol) && [url.origin, `${url.origin}/`].includes(origin);
-      } catch {
-        return false;
-      }
-    };
     const valid =
       Array.isArray(origins) &&
       origins.length <= 32 &&
-      ((origins.length === 1 && origins[0] === "*") || origins.every((origin) => typeof origin === "string" && canonical(origin)));
-    if (!valid) problem(`${where}: service:network needs networkAccess.origins — canonical http(s) origins, or ["*"]`);
+      ((origins.length === 1 && origins[0] === "*") ||
+        origins.every((origin) => typeof origin === "string" && origin.length <= 2048 && networkOrigin(origin)));
+    if (!valid) {
+      problem(
+        `${where}: service:network needs networkAccess.origins — canonical http(s) origins, subdomain patterns such as "https://*.cdn.example.com" (network 2.3), or ["*"]`,
+      );
+    } else if (origins.some((origin) => networkOrigin(origin) === "subdomains")) {
+      // The app's grammar: older hosts reject the pattern as malformed.
+      const range = manifest.requires?.services?.network;
+      if (!semver.lt(RELEASE.capabilities.services.network.version, SUBDOMAIN_ORIGINS_SINCE, SEMVER)) {
+        if (typeof range === "string" && semver.validRange(range, SEMVER) && semver.intersects(range, `<${SUBDOMAIN_ORIGINS_SINCE}`, SEMVER))
+          problem(`${where}: subdomain patterns in networkAccess need requires.services.network "^${SUBDOMAIN_ORIGINS_SINCE}"`);
+      } else {
+        problem(`${where}: subdomain patterns in networkAccess need network ${SUBDOMAIN_ORIGINS_SINCE}, newer than ReadAware ${RELEASE.appVersion} ships`);
+      }
+    }
   } else if (manifest.networkAccess != null) {
     problem(`${where}: networkAccess is only allowed with the service:network permission`);
   }
