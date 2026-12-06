@@ -152,6 +152,16 @@ export default plugin;
 - `schedules`: `[{ "id", "label", "everyMinutes" }]` (at least 15), bound
   in `activate` with `ctx.services.schedules.bind(id, handler)`. Runs while
   the app is open only, never at exact times.
+- `translations`: the manifest's own display strings in other languages,
+  keyed by BCP-47 tag — `{ "zh-Hans": { "name", "description", "schedules":
+  { "<schedule id>": "label" } } }`. `name`, `description` and schedule
+  `label` stay plain English strings; the app shows the override for its
+  current language (exact tag, then base language, then the plain field).
+  It needs no `requires` entry: releases up to 0.6.12 ignore it and show the
+  plain fields. Settings and theme copy are localized in place instead, as
+  `{ "default", "translations" }`. Runtime copy (toasts, views) follows
+  `ctx.locale`; titles registered in `activate` must be such a bundle so they
+  follow a language switch.
 
 The README covers settings fields, themes and fonts in more depth.
 
@@ -279,8 +289,10 @@ round fails. Its registry entry:
 
 1. Add the plugin to `registry.json`'s `plugins` array, sorted by id: `id`,
    `name` and `version` equal to the manifest's, `description`, `author`,
-   `permissions` equal to the manifest's, `minAppVersion`, and `files` listing
-   every extra file the plugin loads (fonts, data) besides `main.js`.
+   `permissions` equal to the manifest's, `minAppVersion`, `files` listing
+   every extra file the plugin loads (fonts, data) besides `main.js`, and,
+   when the manifest has `translations`, the same map reduced to each
+   locale's `name` and `description` (the marketplace list shows it).
 2. Commit `manifest.json`, `src/`, the built `main.js`, any assets, and the
    registry entry.
 3. Run `bun run check`, then open a pull request that says what the plugin

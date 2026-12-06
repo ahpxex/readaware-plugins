@@ -17,6 +17,9 @@
  *    it uses `service:network` — what the app checks at install
  *  - every entry's folder exists with a manifest.json whose id/version/name
  *    match the registry listing; the entry module and any extra `files` exist
+ *  - `translations` (localized name, description and schedule labels) follow
+ *    the app's install rules, and the registry listing repeats the manifest's
+ *    translated name and description
  *  - theme/font declarations (`ui:themes`) pass the same grammars the app
  *    enforces at install: strict color syntax, complete reader palettes,
  *    known app tokens, and font files that exist AND are fetchable (listed
@@ -245,9 +248,70 @@ function checkThemeContributions(id, manifest, listedFiles) {
 const problems = [];
 const problem = (message) => problems.push(message);
 
+const LOCALE_TAG = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/;
+
+/**
+ * `manifest.translations` — per-locale overrides of the manifest's display
+ * strings, under the rules the app applies at install. It needs no `requires`
+ * entry: releases that predate it ignore the field and show the plain
+ * `name`, `description` and schedule labels.
+ */
+function checkManifestTranslations(where, manifest) {
+  const translations = manifest.translations;
+  if (translations == null) return;
+  if (typeof translations !== "object" || Array.isArray(translations)) {
+    problem(`${where}: translations must be an object keyed by locale`);
+    return;
+  }
+  const scheduleIds = new Set((manifest.schedules ?? []).map((entry) => entry?.id));
+  const text = (value, at) => {
+    if (value !== undefined && (typeof value !== "string" || value.trim() === "")) {
+      problem(`${where}: translations.${at} must be a non-empty string`);
+    }
+  };
+  for (const [locale, entry] of Object.entries(translations)) {
+    if (!LOCALE_TAG.test(locale)) {
+      problem(`${where}: translations key "${locale}" is not a BCP-47 language tag`);
+      continue;
+    }
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+      problem(`${where}: translations.${locale} must be an object`);
+      continue;
+    }
+    text(entry.name, `${locale}.name`);
+    text(entry.description, `${locale}.description`);
+    if (entry.schedules === undefined) continue;
+    if (typeof entry.schedules !== "object" || entry.schedules === null || Array.isArray(entry.schedules)) {
+      problem(`${where}: translations.${locale}.schedules must be an object`);
+      continue;
+    }
+    for (const [id, label] of Object.entries(entry.schedules)) {
+      if (!scheduleIds.has(id)) problem(`${where}: translations.${locale}.schedules names undeclared schedule "${id}"`);
+      text(label, `${locale}.schedules.${id}`);
+      if (typeof label === "string" && label.length > 256) {
+        problem(`${where}: translations.${locale}.schedules.${id} exceeds 256 characters`);
+      }
+    }
+  }
+}
+
+/** The listing's name/description per locale, as the app reads it. */
+function listingTranslations(translations) {
+  const listed = {};
+  for (const [locale, entry] of Object.entries(translations ?? {})) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const pick = {};
+    if (typeof entry.name === "string") pick.name = entry.name;
+    if (typeof entry.description === "string") pick.description = entry.description;
+    if (Object.keys(pick).length > 0) listed[locale] = pick;
+  }
+  return JSON.stringify(Object.fromEntries(Object.entries(listed).sort(([a], [b]) => a.localeCompare(b))));
+}
+
 /** The checks the app runs before activating a plugin, against the latest release. */
 function checkHostContract(where, manifest) {
   const app = RELEASE.appVersion;
+  checkManifestTranslations(where, manifest);
   const declared = new Set(manifest.permissions ?? []);
   for (const permission of declared) {
     if (!KNOWN_PERMISSIONS.has(permission)) problem(`${where}: unknown permission "${permission}"`);
@@ -378,6 +442,13 @@ for (const entry of registry.plugins) {
   }
   if (!Number.isSafeInteger(manifest.schemaVersion) || manifest.schemaVersion < 1) {
     problem(`plugins/${entry.id}: manifest.schemaVersion must be a positive integer`);
+  }
+  // The marketplace list shows the listing, so its localized name and
+  // description must say what the installed manifest will.
+  if (listingTranslations(entry.translations) !== listingTranslations(manifest.translations)) {
+    problem(
+      `plugins/${entry.id}: registry translations must carry the manifest's translated name and description, locale for locale`,
+    );
   }
   const declared = JSON.stringify([...(manifest.permissions ?? [])].sort());
   const listed = JSON.stringify([...(entry.permissions ?? [])].sort());

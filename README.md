@@ -117,6 +117,13 @@ upgrades and supported downgrades.
   reach (`https://host[:port]`, no paths), or `["*"]` for any; users see them
   before installing.
 - `main` — the entry module, default `main.js`.
+- `translations` — optional localized display strings, keyed by BCP-47 tag:
+  `{ "zh-Hans": { "name": "…", "description": "…", "schedules": { "<id>": "…" } } }`.
+  The plain `name`, `description` and schedule labels stay English; the app
+  shows the override for its language (exact tag, then base language, then
+  the plain field). Releases up to 0.6.12 ignore the field, so it needs no
+  `requires` entry. Repeat each locale's `name` and `description` in the
+  registry entry's `translations` so the marketplace list matches.
 - `settings` — optional declarative settings (field kinds: `text`,
   `textarea`, `number`, `time`, `select`, `toggle`, `checkbox`, `choice`,
   `secret`). A `time` field is a time of day: the app renders two dropdowns
