@@ -3,10 +3,40 @@
     {
       "id": "theme-schedule",
       "name": "Theme Schedule",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "description": "Switch the app theme and the book page color automatically: one look for daytime, another from the hour you call night.",
       "author": "ReadAware",
-      "minAppVersion": "0.6.0"
+      "minAppVersion": "0.6.0",
+      "translations": {
+        "zh-Hans": {
+          "name": "主题时间表",
+          "description": "自动切换应用主题和书页配色：白天一种样子，到了你设定的夜间时刻换成另一种。"
+        },
+        "zh-Hant": {
+          "name": "主題時間表",
+          "description": "自動切換應用程式主題與書頁配色：白天一種樣子，到了你設定的夜間時刻換成另一種。"
+        },
+        "ja": {
+          "name": "テーマスケジュール",
+          "description": "アプリのテーマと本文ページの配色を自動で切り替えます。昼はひとつの見た目、指定した夜の時刻からは別の見た目に。"
+        },
+        "ru": {
+          "name": "Расписание тем",
+          "description": "Автоматически переключает тему приложения и цвет страницы книги: один вид днём, другой — с часа, который вы назначили ночным."
+        },
+        "fr": {
+          "name": "Horaire des thèmes",
+          "description": "Change automatiquement le thème de l’app et la couleur de page du livre : un style pour la journée, un autre à partir de l’heure que vous fixez pour la nuit."
+        },
+        "de": {
+          "name": "Theme-Zeitplan",
+          "description": "Wechselt das App-Theme und die Seitenfarbe des Buchs automatisch: ein Look für den Tag, ein anderer ab der Uhrzeit, die Sie als Nacht festlegen."
+        },
+        "es": {
+          "name": "Horario de temas",
+          "description": "Cambia automáticamente el tema de la app y el color de página del libro: un aspecto para el día y otro a partir de la hora que elijas para la noche."
+        }
+      }
     },
     {
       "id": "webdav-sync",
