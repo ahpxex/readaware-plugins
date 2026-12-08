@@ -1,7 +1,7 @@
 /**
- * ReadAware plugin API — the public contract of ReadAware 0.6.12.
+ * ReadAware plugin API — the public contract of ReadAware 0.7.0.
  *
- * GENERATED from ahpxex/read-aware at v0.6.12 (a9f2c6fd1abe) by
+ * GENERATED from ahpxex/read-aware at v0.7.0 (88338e829a70) by
  * scripts/sync-plugin-dts.ts. Do not edit: regenerate for each app release.
  * Capability versions for `manifest.requires` are in ./host-capabilities.json.
  *
@@ -16,7 +16,7 @@ export type IsoDate = string;
  * "virtual" marks a plugin-provided book: no imported file, content served by
  * a registered content provider at open time.
  */
-export type BookFormat = "epub" | "mobi" | "azw3" | "fb2" | "cbz" | "cbr" | "txt" | "html" | "pdf" | "virtual";
+export type BookFormat = "epub" | "mobi" | "azw3" | "fb2" | "cbz" | "cbr" | "cb7" | "cbt" | "txt" | "html" | "md" | "docx" | "odt" | "rtf" | "pdf" | "virtual";
 /** Cover-extraction outcome; replaces the old coverChecked + coverUrl pair. */
 export type CoverStatus = "unchecked" | "ready" | "none" | "failed";
 export type ReadingStatus = "unread" | "reading" | "finished";
@@ -40,6 +40,13 @@ export type EventOrigin = "user" | "agent" | "system" | `plugin:${string}`;
 export interface DictionaryEntrySnapshot {
 	headword: string;
 	pronunciation?: string;
+	/**
+	 * Views 1.14: what the headword means in a sentence or two, shown above the
+	 * senses; for a term looked up in a passage, what it means there. A
+	 * streaming lookup writes it first, so the reader has an answer while the
+	 * rest of the entry is still being written.
+	 */
+	gist?: string;
 	senses: {
 		partOfSpeech: string;
 		definition: string;
@@ -415,6 +422,10 @@ export type BookClassificationSnapshot = {
 	spoilerSensitive?: boolean | null;
 	revision: string;
 };
+/**
+ * A conditional narrativity change. `spoilerSensitive` stays part of the public
+ * plugin contract; the agent sets the reader's choice through `book.spoilerProtectionSet`.
+ */
 export type BookClassificationChange = {
 	bookId: string;
 	narrativity: DigestFlavor;
@@ -955,6 +966,7 @@ export interface BookSummary {
 	id: Id;
 	title: string;
 	author?: string;
+	/** Library 1.36 adds `cb7`, `cbt`, `md`, `docx`, `odt` and `rtf`. */
 	format: BookFormat;
 	starred: boolean;
 	/** Single-membership collection, or null when ungrouped. */
@@ -982,6 +994,15 @@ export interface BookSummary {
 	narrativity?: "narrative" | "expository";
 	/** Independent protection for fictional plot revelations. */
 	spoilerSensitive?: boolean;
+	/** Library 1.37: the user's own rating, 0.5 to 5 stars; absent = unrated. */
+	rating?: number;
+	/** Library 1.37: the book's tags by display name. */
+	tags?: string[];
+	/** Library 1.37: resolved series and position in it. */
+	series?: string;
+	seriesIndex?: number;
+	/** Library 1.37: the effective author sort name ("Herbert, Frank"), when one applies. */
+	authorSort?: string;
 }
 export interface CollectionSummary {
 	id: Id;
@@ -1162,7 +1183,7 @@ declare const READING_DOMAIN_EVENT_TYPES: readonly [
 export type ReadingDomainEventType = (typeof READING_DOMAIN_EVENT_TYPES)[number];
 declare const DOMAIN_CATALOG: {
 	readonly library: {
-		readonly version: "1.35.0";
+		readonly version: "1.38.0";
 		readonly pluginAccess: readonly [
 			"read",
 			"write"
@@ -1282,6 +1303,10 @@ declare const CONTRIBUTION_CATALOG: {
 		readonly version: "2.0.0";
 		readonly permission: "sync:transport";
 	};
+	readonly metadataProviders: {
+		readonly version: "1.0.0";
+		readonly permission: "library:metadata";
+	};
 };
 export type ContributionId = keyof typeof CONTRIBUTION_CATALOG;
 export type ContributionPermission = Exclude<(typeof CONTRIBUTION_CATALOG)[ContributionId]["permission"], null>;
@@ -1295,7 +1320,7 @@ declare const HOST_SERVICE_CATALOG: {
 		readonly permission: null;
 	};
 	readonly ui: {
-		readonly version: "1.18.0";
+		readonly version: "1.19.0";
 		readonly permission: null;
 	};
 	readonly schedules: {
@@ -1315,7 +1340,7 @@ declare const HOST_SERVICE_CATALOG: {
 		readonly permission: null;
 	};
 	readonly session: {
-		readonly version: "2.18.0";
+		readonly version: "2.19.0";
 		readonly permission: null;
 	};
 	readonly plugins: {
@@ -1323,7 +1348,7 @@ declare const HOST_SERVICE_CATALOG: {
 		readonly permission: null;
 	};
 	readonly maintenance: {
-		readonly version: "1.5.0";
+		readonly version: "1.6.0";
 		readonly permission: null;
 	};
 	readonly diagnostics: {
@@ -1335,7 +1360,7 @@ declare const HOST_SERVICE_CATALOG: {
 		readonly permission: null;
 	};
 	readonly resources: {
-		readonly version: "1.6.0";
+		readonly version: "1.7.0";
 		readonly permission: null;
 	};
 	readonly sync: {
@@ -1343,11 +1368,11 @@ declare const HOST_SERVICE_CATALOG: {
 		readonly permission: "service:sync";
 	};
 	readonly network: {
-		readonly version: "2.2.0";
+		readonly version: "2.3.0";
 		readonly permission: "service:network";
 	};
 	readonly llm: {
-		readonly version: "1.6.0";
+		readonly version: "1.8.0";
 		readonly permission: "service:llm";
 	};
 	readonly clipboard: {
@@ -1359,7 +1384,7 @@ export type HostServiceId = keyof typeof HOST_SERVICE_CATALOG;
 export type HostServicePermission = Exclude<(typeof HOST_SERVICE_CATALOG)[HostServiceId]["permission"], null>;
 declare const DECLARATIVE_SCHEMA_CATALOG: {
 	readonly views: {
-		readonly version: "1.12.0";
+		readonly version: "1.14.0";
 	};
 	readonly settings: {
 		readonly version: "1.0.0";
@@ -1379,6 +1404,59 @@ export type BookmarkTarget = {
 	href?: string;
 	fraction?: number;
 	textQuote?: ReadingTextQuote;
+};
+export type MetadataContributor = {
+	name: string;
+	role: string;
+};
+export type MetadataIdentifier = {
+	scheme: string;
+	value: string;
+};
+/** Value shapes of the standard fields. */
+export type CoreMetadataValues = {
+	subtitle: string;
+	authors: string[];
+	/** "Herbert, Frank"; several authors joined by " & ". */
+	authorSort: string;
+	contributors: MetadataContributor[];
+	series: string;
+	seriesIndex: number;
+	description: string;
+	publisher: string;
+	published: string;
+	language: string;
+	identifiers: MetadataIdentifier[];
+	subjects: string[];
+};
+/** A `fields` payload: standard keys and provider extension keys (`<plugin id>.<name>`). */
+export type MetadataFields = Partial<CoreMetadataValues> & Record<string, unknown>;
+/** `user`, `file`, or `plugin:<id>`. */
+export type MetadataSource = "user" | "file" | `plugin:${string}`;
+export type MetadataCandidate = {
+	source: MetadataSource;
+	value: unknown;
+	updatedAt: string;
+};
+export type MetadataField = {
+	field: string;
+	/** The resolved value; null when the user cleared the field. */
+	value: unknown;
+	source: MetadataSource;
+	/** Every source's record, resolved order first. */
+	candidates: MetadataCandidate[];
+};
+export type BookMetadataRecord = {
+	bookId: Id;
+	fields: MetadataField[];
+	tags: string[];
+	rating: number | null;
+	/** The extractor generation of the file values; null = never extracted. */
+	extractedVersion: number | null;
+};
+export type TagSummary = {
+	name: string;
+	bookCount: number;
 };
 declare const CONTEXT_BUNDLE_KINDS: readonly [
 	"user_profile_context",
@@ -1547,10 +1625,54 @@ export type DomainEvent = DomainEventEnvelope<"backup.restoreChunk", {
 	 * that predate it — additive field.
 	 */
 	metadataStatus?: "deferred" | "settled";
-}> | DomainEventEnvelope<"book.metadataEdited", {
+}>
+/**
+ * A user (or the agent on their behalf, or the engine filling in a title)
+ * edited the book. `fields` sets the user's value of descriptive fields
+ * (`null` = explicitly empty), `reset` drops them so the field resolves
+ * from the file and providers again (docs/features/book-metadata.md).
+ */
+ | DomainEventEnvelope<"book.metadataEdited", {
 	bookId: Id;
 	title?: string;
 	author?: string;
+	fields?: Record<string, unknown>;
+	reset?: string[];
+}>
+/**
+ * The book file's descriptive fields, replacing the previous file values as
+ * a whole. `version` is the extractor generation (METADATA_EXTRACTOR_VERSION).
+ */
+ | DomainEventEnvelope<"book.metadataExtracted", {
+	bookId: Id;
+	fields: MetadataFields;
+	version: number;
+}>
+/** One metadata provider's values for a book, replacing its previous ones as a whole. */
+ | DomainEventEnvelope<"book.metadataProvided", {
+	bookId: Id;
+	providerId: string;
+	fields: MetadataFields;
+}>
+/** Tags added to / removed from a book; a tag is identified by its normalized name. */
+ | DomainEventEnvelope<"book.tagsChanged", {
+	bookId: Id;
+	add?: string[];
+	remove?: string[];
+}>
+/** A tag renamed on every book; a name that already exists absorbs it. */
+ | DomainEventEnvelope<"tag.renamed", {
+	from: string;
+	to: string;
+}>
+/** A tag taken off every book. */
+ | DomainEventEnvelope<"tag.removed", {
+	name: string;
+}>
+/** The user's own rating: 0.5 to 5 stars in half stars, or null to clear. */
+ | DomainEventEnvelope<"book.rated", {
+	bookId: Id;
+	rating: number | null;
 }>
 /**
  * The reading engine finished its metadata pass for a book imported with
@@ -1563,6 +1685,25 @@ export type DomainEvent = DomainEventEnvelope<"backup.restoreChunk", {
 	bookId: Id;
 	status: CoverStatus;
 	coverBlobKey?: string;
+}>
+/**
+ * The reader's own cover for a book: one of its `cover:<bookId>:<sha256>`
+ * image blobs, or null to go back to the automatic cover (the file's, else
+ * a metadata provider's). Committed natively with the image's bytes.
+ */
+ | DomainEventEnvelope<"book.coverChosen", {
+	bookId: Id;
+	coverBlobKey: string | null;
+}>
+/**
+ * What a metadata provider found for the book's cover: one of its
+ * `cover:<bookId>:<sha256>` images, or null when it found none (clearing
+ * its earlier one). Shown only below the reader's and the file's.
+ */
+ | DomainEventEnvelope<"book.coverProvided", {
+	bookId: Id;
+	providerId: string;
+	coverBlobKey: string | null;
 }>
 /**
  * 章节读毕提炼（book_memory 投影的原料）：读者读完一章后，后台管线从
@@ -1618,6 +1759,15 @@ export type DomainEvent = DomainEventEnvelope<"backup.restoreChunk", {
 	spoilerSensitive?: boolean;
 	model?: string;
 	onlyIfUnclassified?: true;
+}>
+/**
+ * The reader turned a book's spoiler protection on or off (by telling the
+ * assistant). Their word is final: it sets `books.spoiler_sensitive` and
+ * nothing else, and an automatic verdict only fills a flag that is unset.
+ */
+ | DomainEventEnvelope<"book.spoilerProtectionSet", {
+	bookId: Id;
+	spoilerSensitive: boolean;
 }>
 /**
  * Two book records turned out to be the same content (matching source
@@ -1773,6 +1923,12 @@ export type DomainEvent = DomainEventEnvelope<"backup.restoreChunk", {
 	text: string;
 	color?: HighlightColor;
 	style?: HighlightStyle;
+	/**
+	 * When the annotation was made, for one imported from another reading
+	 * app (docs/features/annotation-import.md); the projection takes it
+	 * when it is a UTC `toISOString` timestamp no later than the event.
+	 */
+	createdAt?: IsoDate;
 }> | DomainEventEnvelope<"highlight.recolored", {
 	highlightId: Id;
 	color: HighlightColor;
@@ -1788,6 +1944,12 @@ export type DomainEvent = DomainEventEnvelope<"backup.restoreChunk", {
 	chapterHref?: string;
 	quotedText?: string;
 	body: string;
+	/**
+	 * When the annotation was made, for one imported from another reading
+	 * app (docs/features/annotation-import.md); the projection takes it
+	 * when it is a UTC `toISOString` timestamp no later than the event.
+	 */
+	createdAt?: IsoDate;
 }> | DomainEventEnvelope<"note.updated", {
 	noteId: Id;
 	body: string;
@@ -2519,7 +2681,11 @@ export type ResourceImageReceipt = {
 	width: number;
 	height: number;
 };
-export type ResourceOperationQuery = {
+export type ResourceOperationQuery = 
+/** Resources 1.7: whether this device can offer a directory grant now (platform, grant capacity). */
+{
+	operation: "resources.pickDirectory";
+} | {
 	operation: "resources.save";
 	resourceId: string;
 	filename?: string;
@@ -2645,6 +2811,9 @@ export type BookEnrichmentJob = {
 };
 export type BookEnrichmentSnapshot = {
 	bookId: string;
+	/** The FILE's own cover, as extraction found it. What the book shows may be
+	 * the reader's chosen cover or a metadata provider's instead (the cover
+	 * resource returns that one). */
 	cover: {
 		status: "unchecked" | "none" | "ready";
 		local: boolean;
@@ -2835,8 +3004,10 @@ export type InferenceRequestReceipt = {
 /** Non-sensitive host facts. No book, account, endpoint or hardware identifiers. */
 export type HostEnvironmentSnapshot = {
 	revision: number;
-	runtime: "desktop" | "preview";
-	platform: "macos" | "windows" | "linux" | "unknown";
+	/** Session 2.19 adds "mobile" (the Android/iOS app); earlier hosts reported it as "desktop". */
+	runtime: "desktop" | "mobile" | "preview";
+	/** Session 2.19 adds "android" and "ios"; earlier hosts reported both as "unknown". */
+	platform: "macos" | "windows" | "linux" | "android" | "ios" | "unknown";
 	locale: string;
 	timeZone: string | null;
 	/** Minutes east of UTC, including the current daylight-saving offset. */
@@ -3454,7 +3625,12 @@ export type PluginBookAccess = {
 };
 export type PluginNetworkAccess = {
 	/** Exact HTTP(S) origins (scheme/host/port), or ["*"] for all HTTP(S) origins.
-	 * No paths, subdomain globs, credentials or fragments. At most 32 entries. */
+	 * Network 2.3: also subdomain patterns, `https://*.cdn.example.com` — the same
+	 * scheme and port on any host strictly below the suffix, never the suffix
+	 * itself. The wildcard is the whole leftmost label only; the suffix is a domain
+	 * of at least two labels, not an IP. A manifest using them must require a
+	 * network range excluding hosts before 2.3. No paths, credentials or
+	 * fragments. At most 32 entries. */
 	origins: string[];
 };
 export type PluginNetworkStream = {
@@ -3523,6 +3699,15 @@ export type PluginManifest = {
 	 * the actual work at activate() via `ctx.services.schedules.bind(id, run)`.
 	 */
 	schedules?: PluginScheduleDeclaration[];
+	/**
+	 * LLM 1.8: models the user may pick for this plugin's requests, on its page
+	 * in Settings → Plugins. Each choice uses its role's app model until the user
+	 * picks another; a request names it with `model: { choice: id }`. The pick is
+	 * per AI provider and only the user makes it: a plugin cannot name or supply a
+	 * model id (its `askDetailed` receipts still report the model that answered).
+	 * Requires `service:llm` and an llm range excluding hosts before 1.8.
+	 */
+	modelChoices?: PluginModelChoiceDeclaration[];
 	/** Plugins 1.8: explicit versioned module service exports, executed with shared authority. */
 	services?: PluginServiceDeclaration[];
 	/**
@@ -3540,6 +3725,29 @@ export type PluginManifest = {
 	 * as `plugin:<fontId>`.
 	 */
 	fonts?: PluginFontContribution[];
+	/**
+	 * Localized overrides for the manifest's own display strings, keyed by
+	 * BCP-47 tag (`"zh-Hans"`, `"ja"`, …). The host resolves them against the
+	 * live app language the way it resolves {@link PluginLocalizedText}: exact
+	 * tag, then base language, then the plain field above.
+	 *
+	 * `name`, `description` and `schedules[].label` stay plain strings because
+	 * they are the plugin's identity everywhere a string is required (the
+	 * marketplace registry, `ctx.manifest`, older hosts). Older hosts ignore
+	 * this map and show the defaults, so declaring it needs no capability
+	 * range. Field copy nested in other declarations (settings, themes) is
+	 * localized in place as {@link PluginText} instead.
+	 */
+	translations?: Record<string, PluginManifestTranslation>;
+};
+/** One locale's overrides for a manifest's display strings. */
+export type PluginManifestTranslation = {
+	name?: string;
+	description?: string;
+	/** Schedule label overrides keyed by declared schedule id. */
+	schedules?: Record<string, string>;
+	/** Model choice label overrides keyed by declared choice id. */
+	modelChoices?: Record<string, string>;
 };
 /** One selectable voice a provider offers. */
 export type PluginVoice = {
@@ -3569,6 +3777,16 @@ export type PluginVoiceProvider = {
 };
 /** The floor the host clamps `everyMinutes` to. */
 declare const MIN_SCHEDULE_MINUTES = 15;
+/** One model choice a plugin declares (llm 1.8). */
+export type PluginModelChoiceDeclaration = {
+	/** Unique within the plugin: lowercase letters, digits, hyphens. */
+	id: string;
+	/** The app model the choice follows until the user picks one. Its thinking
+	 * effort applies to the picked model too, unless a request turns thinking off. */
+	role: "fast" | "smart";
+	/** Names the choice on the plugin's settings page, e.g. "Dictionary model". */
+	label: string;
+};
 export type PluginScheduleDeclaration = {
 	/** Unique within the plugin: lowercase letters, digits, hyphens. */
 	id: string;
@@ -4255,6 +4473,9 @@ export type PluginBlock =
 	description?: string;
 	blocks: PluginBlock[];
 	gap?: PluginLayoutGap;
+	/** Views 1.13: commands for this section, shown at the end of its header
+	 * line as a toolbar (priorities as in a view toolbar). */
+	actions?: PluginAction[];
 }
 /** A vertical group for composing blocks without introducing raw layout. */
  | {
@@ -4326,6 +4547,14 @@ export type PluginToast = string | {
 	retry?: () => void | Promise<void>;
 };
 export type PluginView = PluginViewContent & {
+	/**
+	 * Views 1.13: how wide a dialog or popup opens for this view — the same
+	 * vocabulary as column `minWidth`. Without it a dialog sizes by kind (forms,
+	 * editors and prose compact, tables wide, the rest standard) and a popup
+	 * stays standard. Read once from the view a container opens with; pushed
+	 * views and live snapshots never resize it, and full pages ignore it.
+	 */
+	size?: "compact" | "standard" | "wide";
 	/** Once when this accepted frame is removed, not when covered or live-updated.
 	 * Notification only: cannot veto closing or return navigation. Not guaranteed after
 	 * activation retirement/crash; use activate's disposer for activation resources. */
@@ -4687,7 +4916,7 @@ handler: (event: PluginDomainEvent<K>) => unknown, options?: {
 	ruleId?: string;
 }) => PluginDisposable;
 /** Book, source, metadata, and collection changes. */
-export type LibraryDomainEventType = "book.imported" | "book.metadataEdited" | "book.coverExtracted" | "book.merged" | "book.starred" | "book.removed" | "collection.created" | "collection.renamed" | "collection.removed" | "book.addedToCollection" | "book.removedFromCollection";
+export type LibraryDomainEventType = "book.imported" | "book.metadataEdited" | "book.metadataExtracted" | "book.metadataProvided" | "book.tagsChanged" | "book.rated" | "tag.renamed" | "tag.removed" | "book.coverExtracted" | "book.coverChosen" | "book.coverProvided" | "book.merged" | "book.starred" | "book.removed" | "collection.created" | "collection.renamed" | "collection.removed" | "book.addedToCollection" | "book.removedFromCollection";
 export type AnnotationDomainEventType = "highlight.created" | "highlight.recolored" | "highlight.removed" | "note.created" | "note.updated" | "note.removed" | "ask.recorded" | "ask.removed";
 export type ConversationDomainEventType = "aiConversation.started" | "aiMessage.appended" | "aiMessage.removed" | "aiConversation.cleared"
 /** Conversations 1.7: a global thread was given its generated title. */
@@ -4770,6 +4999,13 @@ export type PluginLibraryDomain = {
 			readReference(input: BookReferenceQuery, options?: PluginCallOptions): Promise<BookReferencePreview>;
 			/** Multi-query derived prose search. Single-book may prepare text; shelf search never does. Results are not navigation locations. */
 			searchText(input: BookTextSearch, options?: PluginCallOptions): Promise<BookTextHit[]>;
+			/** Library 1.37: every descriptive field as its sources resolve it (user, file,
+			 * then providers), with each source's candidate, plus tags and the user's rating. */
+			getMetadata(bookId: string): Promise<BookMetadataRecord | null>;
+		};
+		/** Library 1.37: tags, identified by their normalized name. */
+		tags: {
+			list(): Promise<TagSummary[]>;
 		};
 		collections: {
 			list(): Promise<PluginCollection[]>;
@@ -4838,6 +5074,33 @@ export type PluginLibraryDomain = {
 				bookId: string;
 				revision: string;
 			}>;
+			/** Library 1.37: set the user's value of descriptive fields (null = explicitly
+			 * empty) or reset them to automatic resolution. Standard keys and any declared
+			 * extension key; values are checked like the host's own edits. */
+			editFields(bookId: string, change: {
+				fields?: Record<string, unknown>;
+				reset?: string[];
+			}): Promise<BookMetadataRecord | null>;
+			/** Library 1.37: add and remove tags on 1-100 books in one commit. */
+			changeTags(bookIds: string[], change: {
+				add?: string[];
+				remove?: string[];
+			}): Promise<void>;
+			/** Library 1.37: the user's rating, 0.5 to 5 in half stars; null clears. */
+			rate(bookId: string, rating: number | null): Promise<void>;
+			/** Library 1.38: make one of this activation's sealed image resources the
+			 * book's own cover, as if the reader had picked it (`book.coverChosen`). It
+			 * shows above the file's and providers' covers. Fails with
+			 * `library/invalid-cover` when the resource is no image or over 40 MiB.
+			 * The host reads the snapshot itself; release the resource afterwards. */
+			chooseCover(bookId: string, resourceId: string): Promise<void>;
+			/** Library 1.38: back to the automatic cover — the file's, else a metadata provider's. */
+			resetCover(bookId: string): Promise<void>;
+		};
+		/** Library 1.37: renaming onto an existing tag merges the two. */
+		tags: {
+			rename(from: string, to: string): Promise<void>;
+			remove(name: string): Promise<void>;
 		};
 		collections: {
 			create(name: string): Promise<PluginCollection>;
@@ -5537,6 +5800,56 @@ export type PluginReaderThemeBase = {
 	polarity: PluginThemePolarity;
 	reader: NonNullable<PluginThemeContribution["reader"]>;
 };
+/** An extension field a metadata provider declares, under its own namespace. */
+export type PluginMetadataField = {
+	/** The part after `<plugin id>.`: 1-64 of A-Z, a-z, 0-9, `_` and `-`. */
+	key: string;
+	label: PluginText;
+	type: "text" | "number" | "rating" | "url" | "date" | "list";
+	/** A rating's scale (10 for a score out of ten); shown as stars out of five. Default 5. */
+	max?: number;
+};
+/** What the host tells a provider about the book it looks up. */
+export type PluginMetadataBook = {
+	id: string;
+	title: string;
+	authors: string[];
+	language?: string;
+	publisher?: string;
+	published?: string;
+	series?: string;
+	identifiers: Array<{
+		scheme: string;
+		value: string;
+	}>;
+};
+/**
+ * A source of book information (docs/features/book-metadata.md). Its values are
+ * kept as `plugin:<plugin id>` and resolve after the user's and the file's own;
+ * a lookup's result replaces this provider's previous values for that book.
+ */
+export type PluginMetadataProvider = {
+	/** Shown where its values are, as their source. */
+	name: PluginText;
+	fields?: PluginMetadataField[];
+	/** Look up every newly imported book as well as on request. Default: on request only. */
+	automatic?: boolean;
+	/** Standard keys (`publisher`, `description`, `identifiers`, …) and this plugin's
+	 * own `<plugin id>.<key>` fields. Return `{}` when nothing was found. Rejecting
+	 * records nothing; a lookup that takes longer than a minute is abandoned. */
+	lookup(book: PluginMetadataBook): Promise<MetadataFields>;
+	/** Library 1.37: an image of the book's cover, asked for right after `lookup`.
+	 * Resolve null when there is none (which clears this provider's earlier cover).
+	 * The host keeps it as this provider's cover: shown when the book has neither
+	 * the reader's own nor its file's. It must be a raster image (JPEG, PNG, WebP,
+	 * GIF) of at least 120 px on its shorter side and at most 10 MB; anything else
+	 * is not recorded. Rejecting records nothing. */
+	lookupCover?(book: PluginMetadataBook): Promise<PluginMetadataCover | null>;
+};
+/** Library 1.37: a cover image a metadata provider found. */
+export type PluginMetadataCover = {
+	bytes: ArrayBuffer | Uint8Array;
+};
 export type PluginContributions = {
 	/** One custom settings page per plugin. Uses the ordinary declarative view
 	 * renderer, with the same activation/callback ownership as header actions. */
@@ -5579,6 +5892,10 @@ export type PluginContributions = {
 			id: string;
 			load(key: string): Promise<PluginBookContent>;
 		}): PluginDisposable;
+	};
+	/** metadataProviders 1.0 (`library:metadata`): one book-information source per plugin. */
+	metadataProviders?: {
+		register(provider: PluginMetadataProvider): PluginDisposable;
 	};
 	agentTools?: {
 		register(tool: PluginToolDefinition): PluginActionRegistration;
@@ -5641,7 +5958,17 @@ export type PluginInferenceInput = {
 	 * among retained requests; this is not a retry/idempotency key. */
 	requestId?: string;
 	system?: string;
-	model?: "fast" | "smart";
+	/** The app's Fast (default) or Smart model, or llm 1.8: a model choice the
+	 * manifest declares, which uses the user's pick for the current AI provider
+	 * and otherwise the choice's role. An undeclared choice is an invalid argument. */
+	model?: "fast" | "smart" | {
+		choice: string;
+	};
+	/** llm 1.7: `"off"` sends this request without thinking, whatever effort the
+	 * user set for the role, so a short answer starts arriving at once. A plugin can
+	 * only turn thinking off, never on or up. Models that cannot disable thinking
+	 * still think. Omit it to keep the user's setting. */
+	thinking?: "off";
 	/** Keep book fragments here: host privacy filtering and live revocation apply. */
 	readingContext?: ModelReadingContext;
 	/** Cancellation reaches host inference; no remote rollback guarantee. */
@@ -5802,7 +6129,10 @@ export type PluginHostServices = {
 	};
 	resources: {
 		/** Resources 1.4: reader-selected, read-only directory grants; four per activation, one hour.
-		 * No ambient paths. Listings are live; openDirectoryFile seals the current file bytes. */
+		 * No ambient paths. Listings are live; openDirectoryFile seals the current file bytes.
+		 * Desktop only: elsewhere it rejects `platform/desktop-only` (Resources 1.7; before, `ui/unavailable`).
+		 * Ask `session.operationAvailability({ operation: "resources.pickDirectory" })` first to render the
+		 * control inert where it cannot work. */
 		pickDirectory(): Promise<{
 			cancelled: boolean;
 			directory: ResourceDirectoryRef | null;
@@ -5918,7 +6248,9 @@ export type PluginHostServices = {
 	};
 	network?: {
 		/** Network 2.0: this activation's immutable authorization and transport limits.
-		 * All-origins authorization is ["*"], not a guarantee of endpoint reachability. */
+		 * `origins` holds the declared entries as written, subdomain patterns
+		 * included. All-origins authorization is ["*"], not a guarantee of endpoint
+		 * reachability. */
 		policy(): Promise<PluginNetworkAccess & {
 			maxRedirects: number;
 			maxBodyBytes: number;
