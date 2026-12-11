@@ -1,0 +1,10 @@
+{
+  "name": "readaware-plugin-shelf-taxonomy",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun ../../scripts/build.mjs .",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit -p ../../tsconfig.json"
+  }
+}
