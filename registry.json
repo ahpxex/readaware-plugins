@@ -1,6 +1,29 @@
 {
   "plugins": [
     {
+      "id": "shelf-taxonomy",
+      "name": "Shelf Taxonomy",
+      "version": "0.1.5",
+      "description": "Your own multi-dimensional taxonomy for the shelf: create dimensions, build category trees inside each, classify books per dimension, and every assignment is projected onto the book as a managed tag.",
+      "author": "liyiming986",
+      "minAppVersion": "0.7.0",
+      "permissions": [
+        "library:read",
+        "library:write",
+        "reading:write"
+      ],
+      "translations": {
+        "zh-Hans": {
+          "name": "多维分类",
+          "description": "为书架建立你自己的多维分类体系：新建维度、在维度内建分类树、按维度给书籍归类，每次归类都会自动投影成书籍上的托管标签。"
+        },
+        "zh-Hant": {
+          "name": "多維分類",
+          "description": "為書架建立你自己的多維分類體系：新建維度、在維度內建分類樹、按維度給書籍歸類，每次歸類都會自動投影成書籍上的託管標籤。"
+        }
+      }
+    },
+    {
       "id": "theme-schedule",
       "name": "Theme Schedule",
       "version": "1.1.1",
