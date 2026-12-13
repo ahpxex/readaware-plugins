@@ -57,22 +57,18 @@ books via right-click **加入分类…** on any book.
 
 ## Development
 
-Requires [Bun](https://bun.sh). The plugin contract types in `types/` are
-generated from ReadAware 0.7.0 (see the header of `types/plugin-api.d.ts`);
-do not edit them by hand — regenerate from a newer app release instead.
+Requires [Bun](https://bun.sh) (the version in the repository's
+`.bun-version`). Run `bun install` once at the repository root; the plugin
+contract types are the repository's `types/`, generated from the app release.
 
 ```bash
-bun install        # dev dependencies (typescript, @types/bun)
-bun run build      # src/main.ts -> main.js
-bun test           # end-to-end mock-host lifecycle test (src/main.test.ts)
-bun run typecheck  # tsc against types/plugin-api.d.ts
-bun run check      # typecheck + test + bundle-is-fresh
+bun run build      # inside this folder: src/main.ts -> main.js
+bun test           # inside this folder: end-to-end mock-host test (src/main.test.ts)
+bun run check      # at the repository root: validate, typecheck, all tests, bundle is fresh
 ```
 
-The source is a single `src/main.ts`. Registry submissions copy this folder
-(plus `src/`) into `ahpxex/readaware-plugins` under `plugins/shelf-taxonomy/`
-with a `registry.json` entry; build the submitted `main.js` with that repo's
-`scripts/build.mjs` so it matches CI byte for byte.
+The source is a single `src/main.ts`; commit it together with the built
+`main.js`, which CI rebuilds and compares byte for byte.
 
 ## Version history
 
