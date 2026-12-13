@@ -325,8 +325,9 @@ async function setPlacement(ctx, bookId, dimensionId, categoryId) {
     ...remove.length > 0 ? { remove } : {}
   });
 }
-async function rewritePaths(ctx, state, dimensionId, newDimensionName, rewrite) {
+async function rewritePaths(ctx, state, dimensionId, target, rewrite) {
   const dim = state.dimById.get(dimensionId);
+  const newDimensionName = target ?? dim.name;
   const commands = libraryCommands(ctx);
   const removals = new Map;
   const renames = new Map;
@@ -387,22 +388,13 @@ ${id}`, {
       });
     }
   }
-  if (newDimensionName !== dim.name && state.stored.dimensions.has(dim.id)) {
+  if ((target === null || target !== dim.name) && state.stored.dimensions.has(dim.id)) {
     deletes.set(`${DIMENSIONS}
 ${dim.id}`, {
       collection: DIMENSIONS,
       id: dim.id,
       expectedRevision: state.stored.dimensions.get(dim.id) ?? null,
       kind: "delete"
-    });
-    const id = dimensionKey(newDimensionName);
-    puts.set(`${DIMENSIONS}
-${id}`, {
-      collection: DIMENSIONS,
-      id,
-      expectedRevision: null,
-      kind: "put",
-      data: { name: newDimensionName, sort: dim.sort }
     });
   }
   const remaining = new Set;
@@ -434,9 +426,7 @@ ${id}`, {
     });
   }
   const newDimensionId = dimensionKey(newDimensionName);
-  const storesCategories = [...puts.values()].some((c) => c.collection === CATEGORIES);
-  if (storesCategories && !state.stored.dimensions.has(dim.id) && !puts.has(`${DIMENSIONS}
-${newDimensionId}`)) {
+  if (target !== null && (target !== dim.name || !state.stored.dimensions.has(dim.id))) {
     puts.set(`${DIMENSIONS}
 ${newDimensionId}`, {
       collection: DIMENSIONS,
@@ -1316,17 +1306,7 @@ function deleteDimensionForm(ctx, dimensionId) {
       const dim = state.dimById.get(dimensionId);
       if (!dim)
         return { view: await rootView(ctx), navigation: "reset" };
-      await rewritePaths(ctx, state, dim.id, dim.name, () => null);
-      if (state.stored.dimensions.has(dim.id)) {
-        await applyAll(ctx.services.storage, [
-          {
-            collection: DIMENSIONS,
-            id: dim.id,
-            expectedRevision: state.stored.dimensions.get(dim.id) ?? null,
-            kind: "delete"
-          }
-        ]);
-      }
+      await rewritePaths(ctx, state, dim.id, null, () => null);
       return {
         view: await rootView(ctx),
         navigation: "reset",

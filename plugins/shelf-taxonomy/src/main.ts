@@ -480,10 +480,12 @@ async function rewritePaths(
   ctx: PluginContext,
   state: State,
   dimensionId: string,
-  newDimensionName: string,
+  /** The dimension's name afterwards, or null when the dimension is deleted. */
+  target: string | null,
   rewrite: (cat: Category) => string[] | null,
 ): Promise<void> {
   const dim = state.dimById.get(dimensionId) as Dimension;
+  const newDimensionName = target ?? dim.name;
   const commands = libraryCommands(ctx);
 
   // Distinct tags by host identity; each rename or removal covers every book.
@@ -549,20 +551,12 @@ async function rewritePaths(
       });
     }
   }
-  if (newDimensionName !== dim.name && state.stored.dimensions.has(dim.id)) {
+  if ((target === null || target !== dim.name) && state.stored.dimensions.has(dim.id)) {
     deletes.set(`${DIMENSIONS}\n${dim.id}`, {
       collection: DIMENSIONS,
       id: dim.id,
       expectedRevision: state.stored.dimensions.get(dim.id) ?? null,
       kind: "delete",
-    });
-    const id = dimensionKey(newDimensionName);
-    puts.set(`${DIMENSIONS}\n${id}`, {
-      collection: DIMENSIONS,
-      id,
-      expectedRevision: null,
-      kind: "put",
-      data: { name: newDimensionName, sort: dim.sort } satisfies StoredDimension,
     });
   }
   // A category known here only through tags would vanish once no tag below it
@@ -589,10 +583,11 @@ async function rewritePaths(
       data: { dimension: newDimensionName, segments } satisfies StoredCategory,
     });
   }
-  // A dimension known only through tags is stored once it holds stored categories.
+  // A surviving dimension is stored under its name afterwards, including one
+  // known here only through tags: a change made to it here keeps it even when
+  // the change leaves it with no categories at all.
   const newDimensionId = dimensionKey(newDimensionName);
-  const storesCategories = [...puts.values()].some((c) => c.collection === CATEGORIES);
-  if (storesCategories && !state.stored.dimensions.has(dim.id) && !puts.has(`${DIMENSIONS}\n${newDimensionId}`)) {
+  if (target !== null && (target !== dim.name || !state.stored.dimensions.has(dim.id))) {
     puts.set(`${DIMENSIONS}\n${newDimensionId}`, {
       collection: DIMENSIONS,
       id: newDimensionId,
@@ -1600,17 +1595,7 @@ function deleteDimensionForm(ctx: PluginContext, dimensionId: string): PluginVie
       const state = await loadState(ctx);
       const dim = state.dimById.get(dimensionId);
       if (!dim) return { view: await rootView(ctx), navigation: "reset" };
-      await rewritePaths(ctx, state, dim.id, dim.name, () => null);
-      if (state.stored.dimensions.has(dim.id)) {
-        await applyAll(ctx.services.storage, [
-          {
-            collection: DIMENSIONS,
-            id: dim.id,
-            expectedRevision: state.stored.dimensions.get(dim.id) ?? null,
-            kind: "delete",
-          },
-        ]);
-      }
+      await rewritePaths(ctx, state, dim.id, null, () => null);
       return {
         view: await rootView(ctx),
         navigation: "reset",

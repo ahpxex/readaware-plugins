@@ -603,6 +603,28 @@ test("a category known only from tags survives when its last child moves away or
   expect(titles).toEqual(["a", "b", "c", "未分类"]);
 });
 
+test("a dimension known only from tags survives when its last category is deleted", async () => {
+  const library = makeLibrary(["X", "Y"]);
+  library.books[0]!.tags = [T("来源/朋友推荐")];
+  library.books[1]!.tags = [T("来源/书评")];
+  const d = device(library);
+  await d.submit(await d.run(await d.categoryPage("来源", ["朋友推荐"]), "delete"), { mode: "release", confirm: true });
+  await d.submit(await d.run(await d.categoryPage("来源", ["书评"]), "delete"), { mode: "purge", confirm: true });
+  expect(library.tags("b1")).toEqual([]);
+  expect(library.tags("b2")).toEqual([]);
+  const root = await d.root();
+  expect(root.title).toBe("多维分类 · 来源");
+  expect(root.nodes.map((n: any) => n.title)).toEqual(["未分类"]);
+  expect(d.local.docs("dimensions").map((doc: any) => doc.data)).toEqual([{ name: "来源", sort: 0 }]);
+
+  // Deleting the dimension itself removes its stored document too.
+  const manage = await d.run(root, "manage-dimensions");
+  const detail = checkView((await manage.items.find((i: any) => i.title === "来源").onSelect()).view);
+  await d.submit(await d.run(detail, "delete"), { confirm: true });
+  expect(d.local.docs("dimensions")).toEqual([]);
+  expect((await d.root()).kind).toBe("list");
+});
+
 test("an interrupted migration converges when it runs again", async () => {
   const local = makeStorage();
   local.seed("dimensions", "uuid-d", { id: "uuid-d", name: "主题", sort: 0, createdAt: "2026-12-10" });
