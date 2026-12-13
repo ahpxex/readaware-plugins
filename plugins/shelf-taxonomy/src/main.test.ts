@@ -1,476 +1,583 @@
 /**
- * Headless smoke test: drives the plugin with a mock host context
- * (in-memory private storage, fake library books, tag commands with host
- * tag_key semantics) and walks the full user story:
- * create dimension -> 3-level categories -> classify -> projected tags ->
- * rename -> delete-with-promotion -> cross-dimension -> rebuild from tags.
- * Run with: bun test
+ * Drives the plugin against a fake host whose tag rules mirror the app's
+ * (crates/store book_metadata.rs): tag identity is NFC + whitespace-collapsed
+ * + lowercase, an added tag takes the spelling it already has on another book,
+ * a rename onto an existing tag merges the two. Views are checked against the
+ * host's view limits (apps/web plugin-view.ts). Two devices share the tags
+ * (library data syncs) but not plugin storage (device-local).
  */
-import { describe, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import plugin from "./main";
 
-let failures = 0;
-function check(label: string, condition: boolean, detail = ""): void {
-  console.log(`${condition ? "PASS" : "FAIL"}  ${label}${condition ? "" : `  ${detail}`}`);
-  if (!condition) failures += 1;
-}
-const tick = () => new Promise((r) => setTimeout(r, 30));
+type Book = { id: string; title: string; author: string; format: string; tags: string[] };
+type Doc = { id: string; data: unknown; revision: string; bookId?: string };
+type AnyView = Record<string, any>;
 
-// --- mock private storage ---------------------------------------------------
-type Stored = { id: string; data: unknown; revision: string; bookId?: string };
-const store = new Map<string, Map<string, Stored>>();
-let revCounter = 0;
-const collMap = (name: string) => {
-  let m = store.get(name);
-  if (!m) {
-    m = new Map();
-    store.set(name, m);
-  }
-  return m;
-};
-function makeCollection(name: string) {
-  const map = collMap(name);
-  return {
-    async put(id: string, data: unknown, options?: { bookId?: string }) {
-      revCounter += 1;
-      map.set(id, { id, data, revision: `r${revCounter}`, bookId: options?.bookId });
-    },
-    async get(id: string) {
-      const doc = map.get(id);
-      return doc ? { ...doc, updatedAt: new Date().toISOString() } : null;
-    },
-    async delete(id: string) {
-      map.delete(id);
-    },
-    async list(filter?: { bookId?: string; limit?: number }) {
-      let docs = [...map.values()];
-      if (filter?.bookId) docs = docs.filter((d) => d.bookId === filter.bookId);
-      if (filter?.limit) docs = docs.slice(0, filter.limit);
-      return docs.map((d) => ({ ...d, updatedAt: new Date().toISOString() }));
-    },
-    async page(filter?: { bookId?: string; limit?: number; cursor?: string }) {
-      let docs = [...map.values()];
-      if (filter?.bookId) docs = docs.filter((d) => d.bookId === filter.bookId);
-      const limit = filter?.limit ?? 50;
-      const start = filter?.cursor ? Number(filter.cursor) : 0;
-      const slice = docs.slice(start, start + limit);
-      const next = start + limit < docs.length ? String(start + limit) : null;
-      return {
-        status: "ready" as const,
-        items: slice.map((d) => ({ ...d, updatedAt: new Date().toISOString() })),
-        nextCursor: next,
-      };
-    },
+const tagKey = (t: string) => t.normalize("NFC").trim().split(/\s+/u).join(" ").toLowerCase();
+const tagName = (t: string) => t.normalize("NFC").trim().split(/\s+/u).join(" ");
+
+/** The synced part: books and their tags, with the host's tag semantics. */
+function makeLibrary(titles: string[]) {
+  const books: Book[] = titles.map((title, i) => ({ id: `b${i + 1}`, title, author: "", format: "epub", tags: [] }));
+  let writes = 0;
+  const spelling = (key: string) => books.flatMap((b) => b.tags).find((t) => tagKey(t) === key);
+  const checked = (name: string) => {
+    const n = tagName(name);
+    if (!n || [...n].length > 64) throw Object.assign(new Error("bad tag"), { code: "library/invalid-tag" });
+    return n;
   };
-}
-const kv = new Map<string, unknown>();
-const storage = {
-  collection: (name: string) => makeCollection(name),
-  async applyDocuments(changes: Array<Record<string, unknown>>) {
-    const seen = new Set<string>();
-    for (let i = 0; i < changes.length; i += 1) {
-      const change = changes[i] as { collection: string; id: string; expectedRevision: string | null };
-      const key = `${change.collection}:${change.id}`;
-      if (seen.has(key)) throw new Error(`duplicate document in batch: ${key}`);
-      seen.add(key);
-      const existing = collMap(change.collection).get(change.id);
-      const ok = change.expectedRevision === null ? !existing : existing?.revision === change.expectedRevision;
-      if (!ok) return { status: "conflict" as const, index: i };
-    }
-    const documents: Array<{ collection: string; id: string; revision: string | null }> = [];
-    for (const raw of changes) {
-      const change = raw as {
-        collection: string;
-        id: string;
-        kind: string;
-        data?: unknown;
-        bookId?: string;
-      };
-      const map = collMap(change.collection);
-      if (change.kind === "put") {
-        revCounter += 1;
-        const revision = `r${revCounter}`;
-        map.set(change.id, { id: change.id, data: change.data, revision, bookId: change.bookId });
-        documents.push({ collection: change.collection, id: change.id, revision });
-      } else if (change.kind === "delete") {
-        map.delete(change.id);
-        documents.push({ collection: change.collection, id: change.id, revision: null });
-      } else {
-        documents.push({ collection: change.collection, id: change.id, revision: map.get(change.id)?.revision ?? null });
-      }
-    }
-    return { status: "applied" as const, documents };
-  },
-  async getDurable<T>(key: string): Promise<T | null> {
-    return (kv.get(key) as T | undefined) ?? null;
-  },
-  async set(key: string, value: unknown) {
-    kv.set(key, value);
-  },
-  async remove(key: string) {
-    kv.delete(key);
-  },
-  async flush() {},
-  policy: async () => ({}),
-  get: () => null,
-  onChange: () => ({ dispose() {} }),
-  observeDocuments: () => ({ dispose() {} }),
-};
-
-// --- mock library ------------------------------------------------------------
-type FakeBook = {
-  id: string;
-  title: string;
-  author: string;
-  format: string;
-  starred: boolean;
-  collectionId: string | null;
-  addedAt: string;
-  updatedAt: string;
-  tags: string[];
-};
-const books: FakeBook[] = [
-  { id: "b1", title: "大唐气象", author: "渤海小吏", format: "epub", starred: false, collectionId: "c-history", addedAt: "2026-12-10T00:00:00Z", updatedAt: "2026-12-10T00:00:00Z", tags: [] },
-  { id: "b2", title: "西游成事智慧", author: "渤海小吏", format: "pdf", starred: false, collectionId: "c-history", addedAt: "2026-12-10T00:00:00Z", updatedAt: "2026-12-10T00:00:00Z", tags: [] },
-  { id: "b3", title: "幻夜", author: "东野圭吾", format: "epub", starred: false, collectionId: "c-novel", addedAt: "2026-12-10T00:00:00Z", updatedAt: "2026-12-10T00:00:00Z", tags: [] },
-];
-const tagKey = (t: string) => t.trim().split(/\s+/).join(" ").toLowerCase();
-const openBookCalls: string[] = [];
-let removedHandler: ((event: { payload: { bookId: string } }) => Promise<void>) | null = null;
-
-const library = {
-  queries: {
+  const commands = {
     books: {
-      list: async () => books.map((b) => ({ ...b, tags: [...b.tags] })),
-      get: async (id: string) => {
-        const b = books.find((x) => x.id === id);
-        return b ? { ...b, tags: [...b.tags] } : null;
-      },
-    },
-    collections: { list: async () => [], booksIn: async () => [] },
-    tags: { list: async () => [] },
-  },
-  commands: {
-    books: {
-      changeTags: async (ids: string[], change: { add?: string[]; remove?: string[] }) => {
+      async changeTags(ids: string[], change: { add?: string[]; remove?: string[] }) {
+        writes += 1;
+        if (ids.length < 1 || ids.length > 100) throw new Error("1-100 books");
         for (const id of ids) {
-          const book = books.find((b) => b.id === id);
-          if (!book) throw new Error(`unknown book ${id}`);
-          for (const name of change.remove ?? []) {
-            book.tags = book.tags.filter((t) => tagKey(t) !== tagKey(name));
-          }
-          for (const name of change.add ?? []) {
-            if (!book.tags.some((t) => tagKey(t) === tagKey(name))) book.tags.push(name);
+          const book = books.find((b) => b.id === id)!;
+          for (const r of change.remove ?? []) book.tags = book.tags.filter((t) => tagKey(t) !== tagKey(checked(r)));
+          for (const a of change.add ?? []) {
+            const name = checked(a);
+            if (book.tags.some((t) => tagKey(t) === tagKey(name))) continue;
+            if (book.tags.length >= 64) throw Object.assign(new Error("too many"), { code: "library/too-many-tags" });
+            book.tags.push(spelling(tagKey(name)) ?? name);
           }
         }
       },
     },
-    collections: {},
-    tags: {},
-  },
-  events: {
-    subscribe: (type: string, handler: (e: { payload: { bookId: string } }) => Promise<void>) => {
-      if (type === "book.removed") removedHandler = handler;
-      return { dispose() {} };
+    tags: {
+      async rename(from: string, to: string) {
+        writes += 1;
+        const fromKey = tagKey(checked(from));
+        const toName = checked(to);
+        const toKey = tagKey(toName);
+        for (const book of books) {
+          if (fromKey !== toKey && book.tags.some((t) => tagKey(t) === toKey)) {
+            book.tags = book.tags.filter((t) => tagKey(t) !== fromKey);
+          }
+          book.tags = book.tags.map((t) => (tagKey(t) === fromKey || tagKey(t) === toKey ? toName : t));
+        }
+      },
+      async remove(name: string) {
+        writes += 1;
+        for (const book of books) book.tags = book.tags.filter((t) => tagKey(t) !== tagKey(checked(name)));
+      },
     },
-  },
-};
+  };
+  return { books, commands, writes: () => writes, tags: (id: string) => [...books.find((b) => b.id === id)!.tags].sort() };
+}
 
-const registrations: Record<string, unknown[]> = { header: [], context: [], command: [] };
-const ctx: Record<string, unknown> = {
-  locale: "zh-Hans",
-  manifest: { id: "shelf-taxonomy" },
-  appVersion: "0.7.0",
-  lifecycle: { phase: "active" },
-  capabilities: {},
-  grants: { book: { mode: "all" } },
-  domains: { library },
-  contributions: {
-    headerActions: {
-      register: (a: unknown) => {
-        (registrations.header as unknown[]).push(a);
-        return { dispose() {} };
+/** Device-local plugin storage with revision checks like the host's. */
+function makeStorage() {
+  const store = new Map<string, Map<string, Doc>>();
+  let rev = 0;
+  let writes = 0;
+  const coll = (n: string) => store.get(n) ?? (store.set(n, new Map()), store.get(n)!);
+  const kv = new Map<string, unknown>();
+  const storage = {
+    collection: (n: string) => ({
+      async put(id: string, data: unknown, o?: { bookId?: string }) {
+        writes += 1;
+        coll(n).set(id, { id, data: structuredClone(data), revision: `r${++rev}`, bookId: o?.bookId });
       },
-    },
-    contextActions: {
-      register: (a: unknown) => {
-        (registrations.context as unknown[]).push(a);
-        return { dispose() {} };
+      async delete(id: string) {
+        writes += 1;
+        coll(n).delete(id);
       },
-    },
-    commands: {
-      register: (a: unknown) => {
-        (registrations.command as unknown[]).push(a);
-        return { dispose() {} };
+      async page(f?: { limit?: number; cursor?: string }) {
+        const docs = [...coll(n).values()];
+        const start = f?.cursor ? Number(f.cursor) : 0;
+        const limit = f?.limit ?? 50;
+        return {
+          status: "ready" as const,
+          items: docs.slice(start, start + limit).map((d) => ({ ...d, data: structuredClone(d.data) })),
+          nextCursor: start + limit < docs.length ? String(start + limit) : null,
+        };
       },
+    }),
+    async applyDocuments(changes: Array<{ collection: string; id: string; kind: string; data?: unknown; expectedRevision: string | null }>) {
+      if (changes.length < 1 || changes.length > 100) throw new Error("1-100 changes");
+      const seen = new Set<string>();
+      for (const [index, c] of changes.entries()) {
+        const key = `${c.collection}\n${c.id}`;
+        if (seen.has(key)) throw new Error(`duplicate ${key}`);
+        seen.add(key);
+        const existing = coll(c.collection).get(c.id);
+        const ok = c.expectedRevision === null ? !existing : existing?.revision === c.expectedRevision;
+        if (!ok) return { status: "conflict" as const, index };
+      }
+      writes += 1;
+      for (const c of changes) {
+        if (c.kind === "put") coll(c.collection).set(c.id, { id: c.id, data: structuredClone(c.data), revision: `r${++rev}` });
+        else if (c.kind === "delete") coll(c.collection).delete(c.id);
+      }
+      return { status: "applied" as const, documents: [] };
     },
-  },
-  services: {
+    async getDurable(key: string) {
+      return kv.get(key) ?? null;
+    },
+    async set(key: string, value: unknown) {
+      kv.set(key, value);
+    },
+  };
+  return {
     storage,
-    ui: {
-      commands: {
-        list: async () => ({ version: 1, workspaceRevision: 1, commands: [] }),
-        execute: async (req: { id: string; args?: { bookId?: string } }) => {
-          if (req.id === "open-book" && req.args?.bookId) openBookCalls.push(req.args.bookId);
-          return { commandId: req.id, status: "completed", completed: ["reading"] };
+    writes: () => writes,
+    docs: (n: string) => [...coll(n).values()],
+    seed: (n: string, id: string, data: unknown) => coll(n).set(id, { id, data, revision: `r${++rev}` }),
+  };
+}
+
+type Library = ReturnType<typeof makeLibrary>;
+
+/** One device: the shared library plus its own storage and grant. */
+function device(library: Library, grant: Record<string, unknown> = { mode: "all" }) {
+  const local = makeStorage();
+  const registered: Record<string, any> = {};
+  const opened: string[] = [];
+  const visibleBooks = () =>
+    grant.mode === "all" ? library.books : library.books.filter((b) => b.id === grant.bookId);
+  const ctx: any = {
+    locale: "zh-Hans",
+    grants: { book: grant },
+    domains: {
+      library: {
+        queries: { books: { list: async () => visibleBooks().map((b) => ({ ...b, tags: [...b.tags] })) } },
+        commands: library.commands,
+      },
+    },
+    contributions: {
+      headerActions: { register: (a: any) => ((registered.header = a), { dispose() {} }) },
+      contextActions: { register: (a: any) => ((registered.context = a), { dispose() {} }) },
+      commands: { register: (a: any) => ((registered.command = a), { dispose() {} }) },
+    },
+    services: {
+      storage: local.storage,
+      logging: { write: async () => ({ status: "accepted" }) },
+      ui: {
+        commands: {
+          execute: async (request: { id: string; args: { bookId: string } }) => {
+            opened.push(request.args.bookId);
+            return { status: "completed" };
+          },
         },
       },
-      showToast: () => {},
     },
-  },
-  withEvent: () => ctx,
-};
-const C = ctx as never;
-
-// --- drive the plugin ---------------------------------------------------------
-describe("shelf-taxonomy end-to-end", () => {
-  test("taxonomy lifecycle against a mock host", async () => {
-await plugin.activate(C);
-await tick();
-check("registered header shelf page", registrations.header.length === 1);
-check("registered book context action", registrations.context.length === 1);
-check("registered palette command", registrations.command.length === 1);
-
-const headerAction = registrations.header[0] as { view: () => Promise<Record<string, unknown>> };
-const root0 = await headerAction.view();
-check("empty root is a list prompting a dimension", root0.kind === "list");
-
-// create dimension 主题 via its form
-const rootActions = root0.actions as Array<{ id: string; run: () => Promise<Record<string, unknown>> }>;
-const newDimAction = rootActions.find((a) => a.id === "new-dimension") as AnyAction;
-const dimForm = ((await newDimAction.run()) as { view: { onSubmit: (v: Record<string, unknown>) => Promise<unknown> } }).view;
-await dimForm.onSubmit({ name: "主题" });
-const dimDocs = [...collMap("dimensions").values()].map((d) => d.data as { id: string; name: string });
-check("dimension 主题 created", dimDocs.length === 1 && dimDocs[0]?.name === "主题", JSON.stringify(dimDocs));
-const themeDimId = dimDocs[0]?.id as string;
-
-// create 历史 / 网络 / 渤海小吏 by walking categoryForm submissions.
-// categoryForm is not exported; reach it through the root view's 新建分类 action.
-async function openRootView(): Promise<Record<string, unknown>> {
-  return headerAction.view();
+  };
+  plugin.activate(ctx);
+  const d = {
+    local,
+    opened,
+    registered,
+    async root(): Promise<AnyView> {
+      return checkView(await registered.header.view());
+    },
+    async run(view: AnyView, actionId: string): Promise<AnyView> {
+      const actions = view.kind === "blocks" ? view.blocks[0].actions : view.actions;
+      const action = actions.find((a: any) => a.id === actionId);
+      if (!action) throw new Error(`no action ${actionId} in ${JSON.stringify(actions.map((a: any) => a.id))}`);
+      return checkView((await action.run()).view);
+    },
+    async submit(form: AnyView, values: Record<string, unknown>): Promise<AnyView> {
+      const result = await form.onSubmit(values);
+      if (result?.view) checkView(result.view);
+      return result;
+    },
+    async newDimension(name: string) {
+      const result = await d.submit(await d.run(await d.root(), "new-dimension"), { name });
+      expect(result.fieldErrors).toBeUndefined();
+      return result.view as AnyView;
+    },
+    /** Switch the root to a dimension by name. */
+    async rootOf(dimensionName: string): Promise<AnyView> {
+      const root = await d.root();
+      const action = root.actions.find((a: any) => a.label === dimensionName);
+      return action ? checkView((await action.run()).view) : root;
+    },
+    async newCategory(dimensionName: string, name: string, parentPath: string[] = []) {
+      const root = await d.rootOf(dimensionName);
+      const form = await d.run(root, "new-category");
+      const parent = parentPath.length ? optionFor(form.fields[1], parentPath) : "";
+      const result = await d.submit(form, { name, parent });
+      return result;
+    },
+    async categoryPage(dimensionName: string, path: string[]): Promise<AnyView> {
+      const node = findNode((await d.rootOf(dimensionName)).nodes, path);
+      return checkView((await node.onSelect()).view);
+    },
+    async classify(bookId: string, dimensionName: string, path: string[] | null) {
+      const flow = checkView((await registered.context.run({ surface: "book", book: { id: bookId } })).view);
+      const item = flow.items.find((i: any) => i.title === dimensionName);
+      const form = checkView((await item.onSelect()).view);
+      return d.submit(form, { category: path ? optionFor(form.fields[0], path) : "" });
+    },
+  };
+  return d;
 }
-async function submitCategory(name: string, parentId: string): Promise<void> {
-  const root = (await openRootView()) as { actions: Array<{ id: string; run: () => Promise<Record<string, unknown>> }> };
-  const action = root.actions.find((a) => a.id === "new-category") as AnyAction;
-  const form = ((await action.run()) as { view: { onSubmit: (v: Record<string, unknown>) => Promise<unknown> } }).view;
-  const result = await form.onSubmit({ name, parent: parentId });
-  const errs = (result as { fieldErrors?: Record<string, string> }).fieldErrors;
-  if (errs) throw new Error(`category ${name} rejected: ${JSON.stringify(errs)}`);
+
+const pathLabel = (path: string[]) => path.join(" › ");
+
+function optionFor(field: AnyView, path: string[]): string {
+  const option = field.options.find((o: any) => o.label === pathLabel(path));
+  if (!option) throw new Error(`no option ${pathLabel(path)} in ${JSON.stringify(field.options.map((o: any) => o.label))}`);
+  return option.value;
 }
-await submitCategory("历史", "");
-const catDocs = () => [...collMap("categories").values()].map((d) => d.data as { id: string; name: string; parentId: string | null; dimensionId: string });
-const histCat = catDocs().find((c) => c.name === "历史")!;
-check("category 历史 created under 主题", Boolean(histCat) && histCat.dimensionId === themeDimId, JSON.stringify(catDocs()));
-// Regression (host validator): a leaf top-level category must not appear in
-// expandedIds — the host rejected the whole tree view for that.
-const leafRoot = await openRootView();
-check(
-  "leaf-only top category yields no expandedIds",
-  (leafRoot as { expandedIds?: unknown }).expandedIds === undefined,
-  JSON.stringify((leafRoot as { expandedIds?: unknown }).expandedIds),
-);
-await submitCategory("网络", histCat.id);
-const netCat = catDocs().find((c) => c.name === "网络")!;
-await submitCategory("渤海小吏", netCat.id);
-const bohaiCat = catDocs().find((c) => c.name === "渤海小吏")!;
-check("3-level path 历史/网络/渤海小吏 exists", Boolean(bohaiCat) && bohaiCat.parentId === netCat.id);
 
-// classify b1 through the context-menu flow (dialog list -> form)
-const contextAction = registrations.context[0] as {
-  run: (input: unknown) => Promise<{ view: { items: Array<{ id: string; title: string; onSelect: () => Promise<unknown> }> } }>;
-};
-const flowList = await contextAction.run({ surface: "book", book: { id: "b1", title: "大唐气象", author: "渤海小吏" } });
-check("context flow lists the 主题 dimension", flowList.view.items.some((i) => i.id === themeDimId));
-const themeItem = flowList.view.items.find((i) => i.id === themeDimId) as { onSelect: () => Promise<{ view: { onSubmit: (v: Record<string, unknown>) => Promise<unknown> } }> };
-const assignForm = (await themeItem.onSelect()).view;
-await assignForm.onSubmit({ category: bohaiCat.id });
-const b1 = books.find((b) => b.id === "b1") as FakeBook;
-check("b1 projected tag written", b1.tags.includes("分类·主题/历史/网络/渤海小吏"), b1.tags.join(","));
-
-// second dimension 用途 -> 在读, classify the same book
-const dimForm2Root = await openRootView();
-const newDim2 = (dimForm2Root.actions as Array<{ id: string; run: () => Promise<Record<string, unknown>> }>).find((a) => a.id === "new-dimension") as AnyAction;
-const dimForm2 = ((await newDim2.run()) as { view: { onSubmit: (v: Record<string, unknown>) => Promise<unknown> } }).view;
-await dimForm2.onSubmit({ name: "用途" });
-await submitCategory("在读", "");
-const useCat = catDocs().find((c) => c.name === "在读")!;
-const flow2 = await contextAction.run({ surface: "book", book: { id: "b1", title: "大唐气象", author: "渤海小吏" } });
-const useItem = flow2.view.items.find((i) => i.title === "用途") as { onSelect: () => Promise<{ view: { onSubmit: (v: Record<string, unknown>) => Promise<unknown> } }> };
-const assignForm2 = (await useItem.onSelect()).view;
-await assignForm2.onSubmit({ category: useCat.id });
-check(
-  "b1 carries tags from two dimensions at once",
-  b1.tags.includes("分类·主题/历史/网络/渤海小吏") && b1.tags.includes("分类·用途/在读"),
-  b1.tags.join(","),
-);
-
-type TreeNode = { id: string; title: string; onSelect?: () => Promise<unknown>; children?: TreeNode[] };
-const findNode = (nodes: TreeNode[], title: string): TreeNode | undefined => {
-  for (const n of nodes) {
-    if (n.title === title) return n;
-    const hit = n.children ? findNode(n.children, title) : undefined;
-    if (hit) return hit;
+function findNode(nodes: AnyView[], path: string[]): AnyView {
+  let level = nodes;
+  let node: AnyView | undefined;
+  for (const name of path) {
+    node = level.find((n) => n.title === name);
+    if (!node) throw new Error(`no node ${name} among ${JSON.stringify(level.map((n) => n.title))}`);
+    level = node.children ?? [];
   }
-  return undefined;
-};
-async function rootTreeFor(dimId: string): Promise<TreeNode[]> {
-  const root = (await openRootView()) as unknown as {
-    nodes?: TreeNode[];
-    actions: Array<{ id: string; run: () => Promise<{ view: { nodes?: TreeNode[] } }> }>;
-  };
-  const sw = root.actions.find((a) => a.id === `dimension-${dimId}`);
-  if (sw) return ((await sw.run()).view.nodes ?? []) as TreeNode[];
-  return root.nodes ?? [];
-}
-type AnyAction = { id: string; run: () => Promise<Record<string, unknown>> };
-function actionIn(view: unknown, id: string): AnyAction | undefined {
-  const found: AnyAction[] = [];
-  const walk = (node: unknown): void => {
-    if (!node || typeof node !== "object") return;
-    const record = node as Record<string, unknown>;
-    if (Array.isArray(record.actions)) found.push(...(record.actions as AnyAction[]));
-    for (const key of ["blocks", "cells", "content"]) {
-      const child = record[key];
-      if (Array.isArray(child)) child.forEach(walk);
-    }
-  };
-  walk(view);
-  return found.find((a) => a.id === id);
+  return node as AnyView;
 }
 
-// tree view contains the path and the book leaf
-const themeTree = await rootTreeFor(themeDimId);
-const treeJson = JSON.stringify(themeTree);
-check(
-  "root tree shows 渤海小吏 and book leaf",
-  treeJson.includes("渤海小吏") && treeJson.includes("大唐气象") && Boolean(findNode(themeTree, "历史")),
-);
+/** The host's structural limits for the views this plugin returns. */
+function checkView(view: AnyView): AnyView {
+  if (!view) return view;
+  if (view.actions) expect(view.actions.length).toBeLessThanOrEqual(20);
+  if (view.kind === "tree") {
+    const ids = new Set<string>();
+    const branches = new Set<string>();
+    const walk = (nodes: AnyView[], depth: number) => {
+      if (nodes.length) expect(depth).toBeLessThanOrEqual(12);
+      for (const node of nodes) {
+        expect(ids.has(node.id)).toBe(false);
+        ids.add(node.id);
+        expect(node.title.trim()).not.toBe("");
+        if (node.children?.length) {
+          branches.add(node.id);
+          walk(node.children, depth + 1);
+        }
+      }
+    };
+    walk(view.nodes, 1);
+    expect(ids.size).toBeLessThanOrEqual(500);
+    for (const id of view.expandedIds ?? []) expect(branches.has(id)).toBe(true);
+  }
+  if (view.kind === "form") {
+    for (const field of view.fields) if (field.options) expect(field.options.length).toBeLessThanOrEqual(500);
+  }
+  if (view.kind === "blocks") for (const block of view.blocks) if (block.actions) expect(block.actions.length).toBeLessThanOrEqual(20);
+  return view;
+}
 
-// open-book leaf click goes through the host command
-check("open-book not yet called", openBookCalls.length === 0);
+const T = (path: string) => `分类·${path}`;
 
-// rename 网络 -> 网络文学 through category detail rename action is deep; use picker-free path:
-// open category view via tree node onSelect is covered by construction; instead verify
-// rename through the category form reached from the tree. Simplify: fetch root tree node.
-const netNode = findNode(await rootTreeFor(themeDimId), "网络") as TreeNode;
-const catView = (await netNode.onSelect?.()) as { view: unknown };
-check(
-  "category view shows subcategory + books sections",
-  JSON.stringify(catView.view).includes("子分类") && JSON.stringify(catView.view).includes("渤海小吏"),
-);
-const renameAction = actionIn(catView.view, "rename") as AnyAction;
-const renameForm = ((await renameAction.run()) as { view: { onSubmit: (v: Record<string, unknown>) => Promise<unknown> } }).view;
-await renameForm.onSubmit({ name: "网络文学", parent: histCat.id });
-check(
-  "rename propagates to projected tag",
-  b1.tags.includes("分类·主题/历史/网络文学/渤海小吏") && !b1.tags.some((t) => t.includes("网络/")),
-  b1.tags.join(","),
-);
+// ---------------------------------------------------------------------------
 
-// delete 网络文学 with promotion: 渤海小吏 moves under 历史
-const netNode2 = findNode(await rootTreeFor(themeDimId), "网络文学") as TreeNode;
-const catView2 = (await netNode2.onSelect?.()) as { view: unknown };
-const deleteAction = actionIn(catView2.view, "delete") as AnyAction;
-const deleteForm = ((await deleteAction.run()) as { view: { onSubmit: (v: Record<string, unknown>) => Promise<unknown> } }).view;
-await deleteForm.onSubmit({ mode: "release", confirm: true });
-check(
-  "delete-with-promotion shortens projected tag",
-  b1.tags.includes("分类·主题/历史/渤海小吏"),
-  b1.tags.join(","),
-);
+test("activate only registers: no reads, no writes", () => {
+  const library = makeLibrary(["A"]);
+  const d = device(library);
+  expect(Object.keys(d.registered).sort()).toEqual(["command", "context", "header"]);
+  expect(library.writes()).toBe(0);
+  expect(d.local.writes()).toBe(0);
+});
 
-// move 渤海小吏 to the top level: tag path must follow
-const bohaiNode = findNode(await rootTreeFor(themeDimId), "渤海小吏") as TreeNode;
-const bohaiView = (await bohaiNode.onSelect?.()) as { view: unknown };
-const moveAction = actionIn(bohaiView.view, "move") as AnyAction;
-const moveForm = ((await moveAction.run()) as { view: { onSubmit: (v: Record<string, unknown>) => Promise<unknown> } }).view;
-await moveForm.onSubmit({ parent: "" });
-check(
-  "move to top level rewrites projected tag",
-  b1.tags.includes("分类·主题/渤海小吏") && !b1.tags.some((t) => t.includes("历史/")),
-  b1.tags.join(","),
-);
-// put it back under 历史/网络文学 path? 网络文学 was deleted; recreate chain for later steps:
-// move back under 历史 (still exists) so the reconcile expectation below holds.
-const bohaiNode2 = findNode(await rootTreeFor(themeDimId), "渤海小吏") as TreeNode;
-const bohaiView2 = (await bohaiNode2.onSelect?.()) as { view: unknown };
-const moveAction2 = actionIn(bohaiView2.view, "move") as AnyAction;
-const moveForm2 = ((await moveAction2.run()) as { view: { onSubmit: (v: Record<string, unknown>) => Promise<unknown> } }).view;
-await moveForm2.onSubmit({ parent: histCat.id });
-check("move back under 历史 restores tag", b1.tags.includes("分类·主题/历史/渤海小吏"), b1.tags.join(","));
+test("dimensions, category trees and classification as tags", async () => {
+  const library = makeLibrary(["大唐气象", "西游成事智慧", "幻夜"]);
+  const d = device(library);
+  expect((await d.root()).kind).toBe("list");
 
-// reconcile repairs a manually removed projection tag (new activation)
-b1.tags = b1.tags.filter((t) => t !== "分类·主题/历史/渤海小吏");
-await plugin.activate(C);
-await headerAction.view();
-await tick();
-check("reconcile restored the removed projection tag", b1.tags.includes("分类·主题/历史/渤海小吏"), b1.tags.join(","));
+  await d.newDimension("主题");
+  expect((await d.newCategory("主题", "历史")).fieldErrors).toBeUndefined();
+  // A leaf top-level category is not an expanded branch.
+  expect((await d.rootOf("主题")).expandedIds).toBeUndefined();
+  await d.newCategory("主题", "网络", ["历史"]);
+  await d.newCategory("主题", "渤海小吏", ["历史", "网络"]);
 
-// Regression: a form left open across another submit must not create a
-// duplicate sibling — validation re-reads state at submit time.
-await rootTreeFor(themeDimId);
-const dupRoot = await openRootView();
-const dupAction = (dupRoot.actions as Array<{ id: string; run: () => Promise<{ view: { onSubmit: (v: Record<string, unknown>) => Promise<Record<string, unknown>> } }> }>).find((a) => a.id === "new-category") as AnyAction;
-const dupForm = ((await dupAction.run()) as { view: { onSubmit: (v: Record<string, unknown>) => Promise<Record<string, unknown>> } }).view;
-const firstSubmit = await dupForm.onSubmit({ name: "重复校验", parent: "" });
-check("first stale-form submit creates the category", !(firstSubmit as { fieldErrors?: unknown }).fieldErrors, JSON.stringify(firstSubmit));
-const secondSubmit = await dupForm.onSubmit({ name: "重复校验", parent: "" });
-check(
-  "second stale-form submit is rejected as duplicate",
-  Boolean((secondSubmit as { fieldErrors?: { name?: string } }).fieldErrors?.name),
-  JSON.stringify(secondSubmit),
-);
+  await d.classify("b1", "主题", ["历史", "网络", "渤海小吏"]);
+  expect(library.tags("b1")).toEqual([T("主题/历史/网络/渤海小吏")]);
 
-// book.removed cleans assignment documents
-const flow3 = await contextAction.run({ surface: "book", book: { id: "b3", title: "幻夜", author: "东野圭吾" } });
-const themeItem3 = flow3.view.items.find((i) => i.id === themeDimId) as { onSelect: () => Promise<{ view: { onSubmit: (v: Record<string, unknown>) => Promise<unknown> } }> };
-const bohaiCat2 = catDocs().find((c) => c.name === "渤海小吏")!;
-const assignForm3 = (await themeItem3.onSelect()).view;
-await assignForm3.onSubmit({ category: bohaiCat2.id });
-check("b3 classified before removal", (books.find((b) => b.id === "b3") as FakeBook).tags.includes("分类·主题/历史/渤海小吏"));
-await removedHandler?.({ payload: { bookId: "b3" } });
-const remaining = [...collMap("assignments").values()].some((d) => (d.data as { bookId: string }).bookId === "b3");
-check("book.removed cleaned b3 assignments", !remaining);
+  await d.newDimension("用途");
+  await d.newCategory("用途", "在读");
+  await d.classify("b1", "用途", ["在读"]);
+  expect(library.tags("b1")).toEqual([T("主题/历史/网络/渤海小吏"), T("用途/在读")]);
 
-// rebuild from tags on a wiped storage (new device simulation)
-store.clear();
-kv.clear();
-const rootAfterWipe = await openRootView();
-const rebuildAction = (rootAfterWipe.actions as Array<{ id: string; run: () => Promise<Record<string, unknown>> }>).find((a) => a.id === "rebuild") as AnyAction;
-const rebuildForm = ((await rebuildAction.run()) as { view: { onSubmit: (v: Record<string, unknown>) => Promise<unknown> } }).view;
-await rebuildForm.onSubmit({ confirm: true });
-const rebuiltDims = [...collMap("dimensions").values()].map((d) => d.data as { id: string; name: string });
-const rebuiltTheme = rebuiltDims.find((d) => d.name === "主题")!;
-check("rebuild recreated both dimensions", rebuiltDims.length === 2, JSON.stringify(rebuiltDims));
-const rebuiltTree = await rootTreeFor(rebuiltTheme.id);
-const rebuiltJson = JSON.stringify(rebuiltTree);
-check(
-  "rebuild from tags recreates 主题/历史/渤海小吏",
-  rebuiltJson.includes("渤海小吏") && rebuiltJson.includes("历史") && rebuiltJson.includes("大唐气象"),
-  rebuiltJson.slice(0, 400),
-);
+  // Reclassifying replaces the tag in that dimension only.
+  await d.classify("b1", "主题", ["历史"]);
+  expect(library.tags("b1")).toEqual([T("主题/历史"), T("用途/在读")]);
+  await d.classify("b1", "主题", null);
+  expect(library.tags("b1")).toEqual([T("用途/在读")]);
 
-// Release semantics: deleting a leaf category unclassifies its books
-// (tag removed) but the books themselves stay in the library.
-await submitCategory("临时释放", "");
-const tempCat = catDocs().find((c) => c.name === "临时释放")!;
-const flow4 = await contextAction.run({ surface: "book", book: { id: "b2", title: "西游成事智慧", author: "渤海小吏" } });
-const themeItem4 = flow4.view.items.find((i) => i.title === "主题") as { onSelect: () => Promise<{ view: { onSubmit: (v: Record<string, unknown>) => Promise<unknown> } }> };
-const assignForm4 = (await themeItem4.onSelect()).view;
-await assignForm4.onSubmit({ category: tempCat.id });
-const b2 = books.find((b) => b.id === "b2") as FakeBook;
-check("b2 tagged via scratch category", b2.tags.includes("分类·主题/临时释放"), b2.tags.join(","));
-const tempNode = findNode(await rootTreeFor(rebuiltTheme.id), "临时释放") as TreeNode;
-const tempView = (await tempNode.onSelect?.()) as { view: unknown };
-const tempDelete = actionIn(tempView.view, "delete") as AnyAction;
-const tempDeleteForm = ((await tempDelete.run()) as { view: { onSubmit: (v: Record<string, unknown>) => Promise<unknown> } }).view;
-await tempDeleteForm.onSubmit({ mode: "release", confirm: true });
-check(
-  "delete releases books: tag removed, book kept",
-  !b2.tags.some((t) => t.startsWith("分类·主题/")) && books.some((b) => b.id === "b2"),
-  b2.tags.join(","),
-);
+  // The tree shows categories with counts and their books; books open via the host.
+  await d.classify("b2", "主题", ["历史", "网络"]);
+  const tree = await d.rootOf("主题");
+  expect(tree.kind).toBe("tree");
+  const net = findNode(tree.nodes, ["历史", "网络"]);
+  expect(net.subtitle).toBe("1 本");
+  const leaf = net.children.find((n: any) => n.title === "西游成事智慧");
+  await leaf.onSelect();
+  expect(d.opened).toEqual(["b2"]);
+  expect(tree.nodes.at(-1).title).toBe("未分类");
 
-    expect(failures).toBe(0);
-  });
+  // Duplicates and over-long paths are refused.
+  expect((await d.newCategory("主题", "历史")).fieldErrors.name).toContain("同名");
+  expect((await d.newCategory("主题", "x".repeat(60), ["历史"])).fieldErrors.name).toContain("64");
+});
+
+test("the picker toggles a book in and out of a category", async () => {
+  const library = makeLibrary(["A", "B"]);
+  const d = device(library);
+  await d.newDimension("主题");
+  await d.newCategory("主题", "历史");
+  const page = await d.categoryPage("主题", ["历史"]);
+  const picker = await d.run(page, "add-books");
+  const result = await picker.items.find((i: any) => i.title === "B").onSelect();
+  expect(library.tags("b2")).toEqual([T("主题/历史")]);
+  const again = await result.view.items.find((i: any) => i.title === "B").onSelect();
+  expect(library.tags("b2")).toEqual([]);
+  expect(again.toast).toContain("移出");
+  // The category outlives its last book on this device.
+  expect(findNode((await d.rootOf("主题")).nodes, ["历史"])).toBeDefined();
+});
+
+test("two devices: a classification made on one shows on the other and is never stripped", async () => {
+  const library = makeLibrary(["X", "Y"]);
+  const a = device(library);
+  await a.newDimension("主题");
+  await a.newCategory("主题", "历史");
+  await a.classify("b1", "主题", ["历史"]);
+
+  // The other device has its own, empty storage: the dimension arrives with the tags.
+  const b = device(library);
+  expect((await b.root()).title).toBe("多维分类 · 主题");
+  expect((await b.newCategory("主题", "文学")).fieldErrors).toBeUndefined();
+  const treeOnB = await b.rootOf("主题");
+  expect(findNode(treeOnB.nodes, ["历史"]).subtitle).toBe("1 本");
+  expect(findNode(treeOnB.nodes, ["文学"]).subtitle).toBe("0 本");
+  expect(library.tags("b1")).toEqual([T("主题/历史")]);
+
+  // Opening pages on either device leaves the tags alone.
+  const before = library.writes();
+  await a.root();
+  await b.root();
+  await b.categoryPage("主题", ["历史"]);
+  expect(library.writes()).toBe(before);
+
+  // B files another book; A sees it without any rebuild.
+  await b.classify("b2", "主题", ["文学"]);
+  expect(findNode((await a.rootOf("主题")).nodes, ["文学"]).subtitle).toBe("1 本");
+});
+
+test("a dimension known only from tags appears with its categories", async () => {
+  const library = makeLibrary(["X"]);
+  library.books[0]!.tags = [T("来源/朋友推荐"), "unrelated"];
+  const d = device(library);
+  const tree = await d.root();
+  expect(tree.title).toBe("多维分类 · 来源");
+  expect(findNode(tree.nodes, ["朋友推荐"]).subtitle).toBe("1 本");
+});
+
+test("a narrower grant shows a notice everywhere and never writes", async () => {
+  const library = makeLibrary(["X", "Y"]);
+  library.books[1]!.tags = [T("主题/历史")];
+  for (const grant of [{ mode: "book", bookId: "b1" }, { mode: "current" }]) {
+    const d = device(library, grant);
+    expect((await d.root()).kind).toBe("markdown");
+    const flow = (await d.registered.context.run({ surface: "book", book: { id: "b1" } })).view;
+    expect(flow.kind).toBe("markdown");
+    expect((await d.registered.command.run()).view.kind).toBe("markdown");
+    expect(library.writes()).toBe(0);
+    expect(d.local.writes()).toBe(0);
+  }
+  expect(library.tags("b2")).toEqual([T("主题/历史")]);
+});
+
+test("renaming a category rewrites its subtree's tags, case-only included", async () => {
+  const library = makeLibrary(["X", "Y", "Z"]);
+  const d = device(library);
+  await d.newDimension("Genre");
+  await d.newCategory("Genre", "scifi");
+  await d.newCategory("Genre", "space", ["scifi"]);
+  await d.classify("b1", "Genre", ["scifi"]);
+  await d.classify("b2", "Genre", ["scifi"]);
+  await d.classify("b3", "Genre", ["scifi", "space"]);
+
+  let form = await d.run(await d.categoryPage("Genre", ["scifi"]), "rename");
+  let result = await d.submit(form, { name: "SciFi" });
+  expect(result.toast).toContain("SciFi");
+  expect(library.tags("b1")).toEqual([T("Genre/SciFi")]);
+  expect(library.tags("b2")).toEqual([T("Genre/SciFi")]);
+  expect(library.tags("b3")).toEqual([T("Genre/SciFi/space")]);
+  expect(findNode((await d.rootOf("Genre")).nodes, ["SciFi", "space"])).toBeDefined();
+
+  form = await d.run(await d.categoryPage("Genre", ["SciFi"]), "rename");
+  result = await d.submit(form, { name: "科幻" });
+  expect(library.tags("b3")).toEqual([T("Genre/科幻/space")]);
+  // Stored structure followed: no stale empty "SciFi" left behind.
+  expect((await d.rootOf("Genre")).nodes.map((n: any) => n.title)).toEqual(["科幻"]);
+});
+
+test("moving a category moves its books' tags; cycles and clashes are refused", async () => {
+  const library = makeLibrary(["X", "Y"]);
+  const d = device(library);
+  await d.newDimension("主题");
+  await d.newCategory("主题", "历史");
+  await d.newCategory("主题", "网络", ["历史"]);
+  await d.newCategory("主题", "小说");
+  await d.newCategory("主题", "网络", ["小说"]);
+  await d.classify("b1", "主题", ["历史", "网络"]);
+
+  let form = await d.run(await d.categoryPage("主题", ["历史"]), "move");
+  // A category cannot move under itself: its subtree is not offered.
+  expect(form.fields[0].options.map((o: any) => o.label.translations?.["zh-Hans"] ?? o.label)).toEqual([
+    "（根目录）",
+    "小说",
+    "小说 › 网络",
+  ]);
+
+  form = await d.run(await d.categoryPage("主题", ["历史", "网络"]), "move");
+  expect((await d.submit(form, { parent: optionFor(form.fields[0], ["小说"]) })).fieldErrors.parent).toContain("同名");
+
+  const result = await d.submit(form, { parent: "" });
+  expect(result.fieldErrors).toBeUndefined();
+  expect(library.tags("b1")).toEqual([T("主题/网络")]);
+});
+
+test("deleting one level lifts its subcategories and releases its books", async () => {
+  const library = makeLibrary(["direct", "deep", "inner-x", "outer-x"]);
+  const d = device(library);
+  await d.newDimension("D");
+  await d.newCategory("D", "a");
+  await d.newCategory("D", "x", ["a"]);
+  await d.newCategory("D", "x", ["a", "x"]);
+  await d.newCategory("D", "y", ["a", "x", "x"]);
+  await d.classify("b1", "D", ["a"]);
+  await d.classify("b2", "D", ["a", "x", "x", "y"]);
+  await d.classify("b3", "D", ["a", "x", "x"]);
+  await d.classify("b4", "D", ["a", "x"]);
+
+  // Deleting the outer "x": a/x/x becomes a/x while a/x itself goes away.
+  const form = await d.run(await d.categoryPage("D", ["a", "x"]), "delete");
+  expect((await d.submit(form, { mode: "release", confirm: false })).fieldErrors.confirm).toBeDefined();
+  await d.submit(form, { mode: "release", confirm: true });
+  expect(library.tags("b1")).toEqual([T("D/a")]);
+  expect(library.tags("b4")).toEqual([]);
+  expect(library.tags("b3")).toEqual([T("D/a/x")]);
+  expect(library.tags("b2")).toEqual([T("D/a/x/y")]);
+});
+
+test("deleting one level refuses to lift a subcategory onto a namesake", async () => {
+  const library = makeLibrary(["X"]);
+  const d = device(library);
+  await d.newDimension("D");
+  await d.newCategory("D", "a");
+  await d.newCategory("D", "b");
+  await d.newCategory("D", "b", ["a"]);
+  await d.classify("b1", "D", ["a", "b"]);
+  const form = await d.run(await d.categoryPage("D", ["a"]), "delete");
+  const result = await d.submit(form, { mode: "release", confirm: true });
+  expect(result.fieldErrors.mode).toContain("b");
+  expect(library.tags("b1")).toEqual([T("D/a/b")]);
+});
+
+test("deleting a subtree releases every book in it", async () => {
+  const library = makeLibrary(["X", "Y", "Z"]);
+  const d = device(library);
+  await d.newDimension("D");
+  await d.newCategory("D", "a");
+  await d.newCategory("D", "b", ["a"]);
+  await d.newCategory("D", "c");
+  await d.classify("b1", "D", ["a"]);
+  await d.classify("b2", "D", ["a", "b"]);
+  await d.classify("b3", "D", ["c"]);
+  await d.submit(await d.run(await d.categoryPage("D", ["a"]), "delete"), { mode: "purge", confirm: true });
+  expect(library.tags("b1")).toEqual([]);
+  expect(library.tags("b2")).toEqual([]);
+  expect(library.tags("b3")).toEqual([T("D/c")]);
+  expect((await d.rootOf("D")).nodes.map((n: any) => n.title)).toEqual(["c", "未分类"]);
+});
+
+test("renaming and deleting a dimension", async () => {
+  const library = makeLibrary(["X", "Y"]);
+  const d = device(library);
+  await d.newDimension("主题");
+  await d.newDimension("用途");
+  await d.newCategory("主题", "历史");
+  await d.newCategory("用途", "在读");
+  await d.classify("b1", "主题", ["历史"]);
+  await d.classify("b1", "用途", ["在读"]);
+
+  const manage = await d.run(await d.root(), "manage-dimensions");
+  let detail = checkView((await manage.items.find((i: any) => i.title === "主题").onSelect()).view);
+  const form = await d.run(detail, "rename");
+  expect(form.fields[0].value).toBe("主题");
+  expect((await d.submit(form, { name: "用途" })).fieldErrors.name).toContain("同名");
+  await d.submit(form, { name: "题材" });
+  expect(library.tags("b1")).toEqual([T("用途/在读"), T("题材/历史")]);
+
+  detail = checkView((await (await d.run(await d.root(), "manage-dimensions")).items.find((i: any) => i.title === "题材").onSelect()).view);
+  await d.submit(await d.run(detail, "delete"), { confirm: true });
+  expect(library.tags("b1")).toEqual([T("用途/在读")]);
+  expect((await d.root()).actions.filter((a: any) => a.id.startsWith("dimension-")).map((a: any) => a.label)).toEqual(["用途"]);
+});
+
+test("many dimensions switch through a list instead of overflowing the actions", async () => {
+  const library = makeLibrary(["X"]);
+  const d = device(library);
+  for (let i = 0; i < 18; i += 1) await d.newDimension(`维度${i}`);
+  const root = await d.root();
+  expect(root.actions.map((a: any) => a.id)).toContain("switch-dimension");
+});
+
+test("a tag path deeper than the tree allows still renders and opens", async () => {
+  const library = makeLibrary(["X"]);
+  library.books[0]!.tags = [T(`D/${"abcdefghijklmn".split("").join("/")}`)];
+  const d = device(library);
+  const tree = await d.root();
+  let node = tree.nodes[0];
+  let depth = 1;
+  while (node.children?.length) {
+    node = node.children[0];
+    depth += 1;
+  }
+  expect(depth).toBe(12);
+  expect((await node.onSelect()).view.kind).toBe("blocks");
+});
+
+test("schema 1 storage migrates to path keys and drops assignment documents", async () => {
+  const local = makeStorage();
+  local.seed("dimensions", "uuid-d", { id: "uuid-d", name: "主题", sort: 0, createdAt: "2026-12-10" });
+  local.seed("categories", "uuid-1", { id: "uuid-1", dimensionId: "uuid-d", parentId: null, name: "历史", sort: 0 });
+  local.seed("categories", "uuid-2", { id: "uuid-2", dimensionId: "uuid-d", parentId: "uuid-1", name: "网络", sort: 0 });
+  local.seed("assignments", "uuid-d:b1", { bookId: "b1", dimensionId: "uuid-d", categoryId: "uuid-2" });
+  const ctx: any = { storage: local.storage, lifecycle: { phase: "migrating" } };
+  await plugin.migrate!(ctx, { fromVersion: 1, toVersion: 2, direction: "upgrade" });
+  expect(local.docs("dimensions").map((d) => [d.id, d.data])).toEqual([["主题", { name: "主题", sort: 0 }]]);
+  expect(local.docs("categories").map((d) => d.id).sort()).toEqual(["主题/历史", "主题/历史/网络"]);
+  expect(local.docs("assignments")).toEqual([]);
+
+  // Running it again changes nothing; a downgrade clears the structure.
+  await plugin.migrate!(ctx, { fromVersion: 1, toVersion: 2, direction: "upgrade" });
+  expect(local.docs("categories").map((d) => d.id).sort()).toEqual(["主题/历史", "主题/历史/网络"]);
+  await plugin.migrate!(ctx, { fromVersion: 2, toVersion: 1, direction: "downgrade" });
+  expect(local.docs("dimensions")).toEqual([]);
+  expect(local.docs("categories")).toEqual([]);
+});
+
+test("a category known only from tags survives when its last child moves away or is deleted", async () => {
+  const library = makeLibrary(["X", "Y"]);
+  library.books[0]!.tags = [T("D/a/b")];
+  library.books[1]!.tags = [T("D/c/d")];
+  const d = device(library);
+  await d.submit(await d.run(await d.categoryPage("D", ["a", "b"]), "move"), { parent: "" });
+  expect(library.tags("b1")).toEqual([T("D/b")]);
+  await d.submit(await d.run(await d.categoryPage("D", ["c", "d"]), "delete"), { mode: "purge", confirm: true });
+  expect(library.tags("b2")).toEqual([]);
+  const titles = (await d.root()).nodes.map((n: any) => n.title);
+  expect(titles).toEqual(["a", "b", "c", "未分类"]);
+});
+
+test("an interrupted migration converges when it runs again", async () => {
+  const local = makeStorage();
+  local.seed("dimensions", "uuid-d", { id: "uuid-d", name: "主题", sort: 0, createdAt: "2026-12-10" });
+  local.seed("categories", "uuid-1", { id: "uuid-1", dimensionId: "uuid-d", parentId: null, name: "历史", sort: 0 });
+  // A previous run wrote its puts and stopped before deleting.
+  local.seed("dimensions", "主题", { name: "主题", sort: 0 });
+  local.seed("categories", "主题/历史", { dimension: "主题", segments: ["历史"] });
+  const ctx: any = { storage: local.storage, lifecycle: { phase: "migrating" } };
+  await plugin.migrate!(ctx, { fromVersion: 1, toVersion: 2, direction: "upgrade" });
+  expect(local.docs("dimensions").map((d) => d.id)).toEqual(["主题"]);
+  expect(local.docs("categories").map((d) => d.id)).toEqual(["主题/历史"]);
 });

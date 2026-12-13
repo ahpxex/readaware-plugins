@@ -12,23 +12,36 @@ classification system on top of the library, without touching collections:
 - **Tree page** （多维分类）: dimensions switch at the top, the category tree
   expands in place, and each category page shows its subcategories and direct
   books with add/rename/move/delete actions.
-- **Tag projection** — every assignment is mirrored onto the book as one
-  managed tag, `分类·{dimension}/{category path}` (e.g.
-  `分类·主题/历史/网络/渤海小吏`). Renames, moves and deletes re-sync the
-  tags; deleting a category releases its books (they stay on the shelf,
+- **Classification is a tag** — filing a book puts one tag on it,
+  `分类·{dimension}/{category path}` (e.g. `分类·主题/历史/网络/渤海小吏`).
+  Renames and moves rename those tags through the host, so every book follows
+  in one step; deleting a category releases its books (they stay on the shelf,
   unclassified here) rather than deleting anything.
 
-The taxonomy lives in plugin-private documents (dimensions / categories /
-assignments). Tags are the portable projection: they ride along with backups
-and sync, and **从标签重建** rebuilds the whole taxonomy from them on a new
-device or after a reinstall.
+## Where the data lives
+
+Tags are library data: they travel with sync and backups. Plugin storage stays
+on the device. So the tags are the only record of which book sits where, and
+the plugin derives the whole taxonomy from them on every view. A
+classification made on one device appears on the others with nothing to
+rebuild, and the plugin never removes a tag because this device does not
+recognise it.
+
+Plugin storage keeps only what a tag cannot express: dimensions and
+categories created on this device that hold no books yet, and the order of
+dimensions. An empty category therefore exists only on the device that made
+it, until a book is filed under it.
+
+Tags compare the way the host compares them (NFC, whitespace collapsed,
+case-insensitive). A narrower than all-books grant shows a notice instead of
+the taxonomy and writes nothing.
 
 ## Permissions
 
 | Permission | Why |
 | --- | --- |
 | `library:read` | List books and their tags to render the taxonomy. |
-| `library:write` | `changeTags` — write/remove the projected managed tags (the sync mechanism between taxonomy and books). |
+| `library:write` | `books.changeTags` to file a book, and `tags.rename` / `tags.remove` to rename, move and delete categories and dimensions. |
 | `reading:write` | Open a book from the taxonomy views via the host `open-book` command (the host requires it for plugin-initiated opens). |
 
 No network, no settings access, no secrets.
@@ -63,6 +76,15 @@ with a `registry.json` entry; build the submitted `main.js` with that repo's
 
 ## Version history
 
+- **0.2.0** — Tags are now the record of where each book sits, so
+  classifications sync between devices; previously each device treated its
+  own storage as the truth and removed other devices' tags. 从标签重建 is
+  gone (every view reads the tags), as are the per-book assignment documents;
+  storage schema 2 migrates schema 1 data. Every entry point needs an
+  all-books grant. Renames and moves use the host's tag rename, so a
+  case-only rename takes effect. Deleting one level refuses to lift a
+  subcategory onto a namesake. Views stay inside the host's limits with many
+  dimensions or deep tag paths.
 - **0.1.5** — Removed the map view (the 0.1.3–0.1.4 experiment is withdrawn);
   the tree page is the only full-page view again. Everything from 0.1.2
   (subsectioned category pages, release-on-delete, move-category, tag sync)
