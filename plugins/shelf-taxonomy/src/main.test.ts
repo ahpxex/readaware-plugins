@@ -286,8 +286,15 @@ test("dimensions, category trees and classification as tags", async () => {
   await d.newCategory("主题", "网络", ["历史"]);
   await d.newCategory("主题", "渤海小吏", ["历史", "网络"]);
 
-  await d.classify("b1", "主题", ["历史", "网络", "渤海小吏"]);
+  // The book's dialog (context action) pushes the form in place, and saving
+  // resets the dialog to this list, rebuilt with the new classification.
+  const flow = checkView((await d.registered.context.run({ surface: "book", book: { id: "b1" } })).view);
+  expect(flow.items.every((i: any) => i.presentation === "push")).toBe(true);
+  const saved = await d.classify("b1", "主题", ["历史", "网络", "渤海小吏"]);
   expect(library.tags("b1")).toEqual([T("主题/历史/网络/渤海小吏")]);
+  expect(saved.navigation).toBe("reset");
+  expect(saved.view.title).toBe("为《大唐气象》分类");
+  expect(saved.view.items.find((i: any) => i.title === "主题").subtitle).toBe("历史 › 网络 › 渤海小吏");
 
   await d.newDimension("用途");
   await d.newCategory("用途", "在读");
@@ -310,6 +317,33 @@ test("dimensions, category trees and classification as tags", async () => {
   await leaf.onSelect();
   expect(d.opened).toEqual(["b2"]);
   expect(tree.nodes.at(-1).title).toBe("未分类");
+
+  // On the page, a save resets to the dimension's tree, from a book's page…
+  const netPage = await d.categoryPage("主题", ["历史", "网络"]);
+  const bookItem = netPage.blocks[2].items.find((i: any) => i.title === "西游成事智慧");
+  const book = checkView((await bookItem.onSelect()).view);
+  expect(book.kind).toBe("detail");
+  const pageFlow = await d.run(book, "classify");
+  const pageItem = pageFlow.items.find((i: any) => i.title === "主题");
+  expect(pageItem.presentation).toBe("push");
+  const pageForm = checkView((await pageItem.onSelect()).view);
+  let pageSaved = await d.submit(pageForm, { category: optionFor(pageForm.fields[0], ["历史"]) });
+  expect(library.tags("b2")).toEqual([T("主题/历史")]);
+  expect(pageSaved.navigation).toBe("reset");
+  expect(pageSaved.view.kind).toBe("tree");
+  expect(findNode(pageSaved.view.nodes, ["历史"]).subtitle).toBe("1 本");
+  // …and from the dimension's unclassified books, which then no longer list it.
+  const unclassified = checkView((await pageSaved.view.nodes.at(-1).onSelect()).view);
+  expect(unclassified.items.map((i: any) => i.title).sort()).toEqual(["大唐气象", "幻夜"].sort());
+  const loose = unclassified.items.find((i: any) => i.title === "幻夜");
+  expect(loose.presentation).toBe("push");
+  const looseForm = checkView((await loose.onSelect()).view);
+  pageSaved = await d.submit(looseForm, { category: optionFor(looseForm.fields[0], ["历史"]) });
+  expect(pageSaved.navigation).toBe("reset");
+  expect(pageSaved.view.kind).toBe("tree");
+  const after = checkView((await pageSaved.view.nodes.at(-1).onSelect()).view);
+  expect(after.items.map((i: any) => i.title)).toEqual(["大唐气象"]);
+  expect(library.tags("b3")).toEqual([T("主题/历史")]);
 
   // Duplicates and over-long paths are refused.
   expect((await d.newCategory("主题", "历史")).fieldErrors.name).toContain("同名");

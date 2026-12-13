@@ -762,8 +762,11 @@ async function unclassifiedView(ctx, dimensionId) {
       title: book.title,
       subtitle: bookSubtitle(book),
       icon: "books",
-      presentation: "dialog",
-      onSelect: async () => ({ view: await assignCategoryForm(ctx, book.id, dimensionId), navigation: "push" })
+      presentation: "push",
+      onSelect: async () => ({
+        view: await assignCategoryForm(ctx, book.id, dimensionId, () => rootView(ctx, dimensionId)),
+        navigation: "push"
+      })
     })),
     searchable: true,
     searchPlaceholder: T(ctx, "搜索书名或作者", "Search title or author"),
@@ -815,12 +818,12 @@ async function bookView(ctx, bookId) {
         id: "classify",
         label: T(ctx, "设置分类…", "Classify…"),
         icon: "folder",
-        run: async () => ({ view: await assignFlowView(ctx, bookId), navigation: "push" })
+        run: async () => ({ view: await assignFlowView(ctx, bookId, "page"), navigation: "push" })
       }
     ]
   };
 }
-async function assignFlowView(ctx, bookId) {
+async function assignFlowView(ctx, bookId, surface) {
   const problem = accessProblem(ctx);
   if (problem)
     return noticeView(ctx, problem);
@@ -859,8 +862,11 @@ async function assignFlowView(ctx, bookId) {
         title: dim.name,
         subtitle: paths.length > 0 ? paths.join("；") : T(ctx, "未分类——点击选择分类", "Unclassified — tap to choose"),
         icon: "folder",
-        presentation: "dialog",
-        onSelect: async () => ({ view: await assignCategoryForm(ctx, bookId, dim.id), navigation: "push" })
+        presentation: "push",
+        onSelect: async () => ({
+          view: await assignCategoryForm(ctx, bookId, dim.id, () => surface === "dialog" ? assignFlowView(ctx, bookId, surface) : rootView(ctx, dim.id)),
+          navigation: "push"
+        })
       };
     })
   };
@@ -1138,7 +1144,7 @@ async function renameCategoryForm(ctx, categoryId) {
     }
   };
 }
-async function assignCategoryForm(ctx, bookId, dimensionId) {
+async function assignCategoryForm(ctx, bookId, dimensionId, afterSave) {
   const state = await loadState(ctx);
   const dim = state.dimById.get(dimensionId);
   const book = state.bookById.get(bookId);
@@ -1166,7 +1172,7 @@ async function assignCategoryForm(ctx, bookId, dimensionId) {
       const categoryId = typeof values.category === "string" && values.category !== "" ? values.category : null;
       await setPlacement(ctx, bookId, dimensionId, categoryId);
       return {
-        view: await rootView(ctx, dimensionId),
+        view: await afterSave(),
         navigation: "reset",
         toast: categoryId ? T(ctx, "分类已保存。", "Saved.") : T(ctx, "已清除该维度的归类。", "Cleared in this dimension.")
       };
@@ -1437,7 +1443,7 @@ var plugin = {
       run: async (input) => {
         if (input.surface !== "book")
           return;
-        return { view: await assignFlowView(ctx, input.book.id) };
+        return { view: await assignFlowView(ctx, input.book.id, "dialog") };
       }
     });
     ctx.contributions.commands.register({

@@ -984,8 +984,11 @@ async function unclassifiedView(ctx: PluginContext, dimensionId: string): Promis
       title: book.title,
       subtitle: bookSubtitle(book),
       icon: "books",
-      presentation: "dialog",
-      onSelect: async () => ({ view: await assignCategoryForm(ctx, book.id, dimensionId), navigation: "push" }),
+      presentation: "push",
+      onSelect: async () => ({
+        view: await assignCategoryForm(ctx, book.id, dimensionId, () => rootView(ctx, dimensionId)),
+        navigation: "push",
+      }),
     })),
     searchable: true,
     searchPlaceholder: T(ctx, "搜索书名或作者", "Search title or author"),
@@ -1042,13 +1045,21 @@ async function bookView(ctx: PluginContext, bookId: string): Promise<PluginView>
         id: "classify",
         label: T(ctx, "设置分类…", "Classify…"),
         icon: "folder",
-        run: async () => ({ view: await assignFlowView(ctx, bookId), navigation: "push" }),
+        run: async () => ({ view: await assignFlowView(ctx, bookId, "page"), navigation: "push" }),
       },
     ],
   };
 }
 
-async function assignFlowView(ctx: PluginContext, bookId: string): Promise<PluginView> {
+/**
+ * Where a classification returns once it is saved. The host has no navigation
+ * that pops back to a refreshed view below, so the saving form resets its
+ * surface to a freshly built one: the book's own dialog (the context action)
+ * shows this list again, and the taxonomy page shows the dimension's tree.
+ */
+type ClassifySurface = "dialog" | "page";
+
+async function assignFlowView(ctx: PluginContext, bookId: string, surface: ClassifySurface): Promise<PluginView> {
   const problem = accessProblem(ctx);
   if (problem) return noticeView(ctx, problem);
   const state = await loadState(ctx);
@@ -1085,8 +1096,13 @@ async function assignFlowView(ctx: PluginContext, bookId: string): Promise<Plugi
         title: dim.name,
         subtitle: paths.length > 0 ? paths.join("；") : T(ctx, "未分类——点击选择分类", "Unclassified — tap to choose"),
         icon: "folder",
-        presentation: "dialog",
-        onSelect: async () => ({ view: await assignCategoryForm(ctx, bookId, dim.id), navigation: "push" }),
+        presentation: "push",
+        onSelect: async () => ({
+          view: await assignCategoryForm(ctx, bookId, dim.id, () =>
+            surface === "dialog" ? assignFlowView(ctx, bookId, surface) : rootView(ctx, dim.id),
+          ),
+          navigation: "push",
+        }),
       };
     }),
   };
@@ -1392,7 +1408,12 @@ async function renameCategoryForm(ctx: PluginContext, categoryId: string): Promi
   };
 }
 
-async function assignCategoryForm(ctx: PluginContext, bookId: string, dimensionId: string): Promise<PluginView> {
+async function assignCategoryForm(
+  ctx: PluginContext,
+  bookId: string,
+  dimensionId: string,
+  afterSave: () => Promise<PluginView>,
+): Promise<PluginView> {
   const state = await loadState(ctx);
   const dim = state.dimById.get(dimensionId);
   const book = state.bookById.get(bookId);
@@ -1422,7 +1443,7 @@ async function assignCategoryForm(ctx: PluginContext, bookId: string, dimensionI
       const categoryId = typeof values.category === "string" && values.category !== "" ? values.category : null;
       await setPlacement(ctx, bookId, dimensionId, categoryId);
       return {
-        view: await rootView(ctx, dimensionId),
+        view: await afterSave(),
         navigation: "reset",
         toast: categoryId
           ? T(ctx, "分类已保存。", "Saved.")
@@ -1724,7 +1745,7 @@ const plugin: PluginModule = {
       presentation: "dialog",
       run: async (input) => {
         if (input.surface !== "book") return undefined;
-        return { view: await assignFlowView(ctx, input.book.id) };
+        return { view: await assignFlowView(ctx, input.book.id, "dialog") };
       },
     });
 
