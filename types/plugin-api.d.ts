@@ -1,7 +1,7 @@
 /**
- * ReadAware plugin API — the public contract of ReadAware 0.7.0.
+ * ReadAware plugin API — the public contract of ReadAware 0.7.1.
  *
- * GENERATED from ahpxex/read-aware at v0.7.0 (88338e829a70) by
+ * GENERATED from ahpxex/read-aware at v0.7.1 (68700ed037b7) by
  * scripts/sync-plugin-dts.ts. Do not edit: regenerate for each app release.
  * Capability versions for `manifest.requires` are in ./host-capabilities.json.
  *
@@ -195,9 +195,11 @@ export type ModelCatalogPage = {
 	nextOffset: number | null;
 };
 declare const WORKSPACE_SETTINGS_SECTIONS: readonly [
+	"account",
 	"general",
 	"appearance",
 	"reading",
+	"reminders",
 	"ai",
 	"plugins",
 	"menus",
@@ -453,8 +455,9 @@ export interface MemoryRecord {
 	createdAt: string;
 	updatedAt: string;
 }
-/** Native scans are bounded to 10000 rows/8 MiB and 128 KiB per row; oversize fails explicitly.
- * A query selects explicit scopes; permission to read memory is separately granted by the host. */
+/** A native page holds at most 1 MiB; a row over 128 KiB fails explicitly. Any number of
+ * matching rows can be paged. A query selects explicit scopes; permission to read memory is
+ * separately granted by the host. */
 export type MemoryQuery = {
 	scopes: MemoryScope[];
 	query?: string;
@@ -488,7 +491,12 @@ export interface BookGraphTaskOptions {
 /** Reports count this finite pass, not a synchronized global graph backlog. */
 export interface DigestReport {
 	status: "complete" | "partial" | "unavailable";
-	reason?: "boundary-unknown" | "no-toc" | "classification-pending" | "chapter-limit";
+	/**
+	 * provider-unavailable: a model call failed, and the chapters not begun stay pending.
+	 * backlog-over-budget: an automatic pass skipped the book because its pending chapters
+	 * would send more text than the automatic budget allows; nothing was attempted.
+	 */
+	reason?: "boundary-unknown" | "no-toc" | "classification-pending" | "chapter-limit" | "provider-unavailable" | "backlog-over-budget";
 	eligible: number;
 	attempted: number;
 	digested: number;
@@ -742,7 +750,14 @@ export type ReadingLocation = {
 	/** Source hash when available; otherwise a session-scoped content revision. */
 	contentVersion: string;
 	cfi?: string;
+	/** The contents entry the reader has reached: the last one that begins on the page. */
 	href?: string;
+	/**
+	 * The contents entry the location itself begins in. It differs from `href`
+	 * when a section starts further down the page; a mark at the location (a
+	 * bookmark) belongs to this one, which a later reflow cannot change.
+	 */
+	startHref?: string;
 	fraction?: number;
 	/** Resolve against the rendered text layer, e.g. an unrendered PDF search hit. */
 	textQuote?: ReadingTextQuote;
@@ -1211,12 +1226,19 @@ declare const DOMAIN_CATALOG: {
 		];
 	};
 	readonly settings: {
-		readonly version: "1.11.0";
+		readonly version: "1.12.0";
 		readonly pluginAccess: readonly [
 		];
 	};
 	readonly memory: {
 		readonly version: "2.8.0";
+		readonly pluginAccess: readonly [
+			"read",
+			"write"
+		];
+	};
+	readonly reminders: {
+		readonly version: "1.0.0";
 		readonly pluginAccess: readonly [
 			"read",
 			"write"
@@ -1300,7 +1322,7 @@ declare const CONTRIBUTION_CATALOG: {
 		readonly permission: "ui:themes";
 	};
 	readonly syncTransports: {
-		readonly version: "2.0.0";
+		readonly version: "2.1.0";
 		readonly permission: "sync:transport";
 	};
 	readonly metadataProviders: {
@@ -1332,7 +1354,7 @@ declare const HOST_SERVICE_CATALOG: {
 		readonly permission: null;
 	};
 	readonly changes: {
-		readonly version: "1.0.0";
+		readonly version: "1.1.0";
 		readonly permission: null;
 	};
 	readonly transactions: {
@@ -1379,6 +1401,10 @@ declare const HOST_SERVICE_CATALOG: {
 		readonly version: "1.1.0";
 		readonly permission: "service:clipboard";
 	};
+	readonly notifications: {
+		readonly version: "1.0.0";
+		readonly permission: "service:notifications";
+	};
 };
 export type HostServiceId = keyof typeof HOST_SERVICE_CATALOG;
 export type HostServicePermission = Exclude<(typeof HOST_SERVICE_CATALOG)[HostServiceId]["permission"], null>;
@@ -1404,6 +1430,41 @@ export type BookmarkTarget = {
 	href?: string;
 	fraction?: number;
 	textQuote?: ReadingTextQuote;
+};
+/** ISO weekday: 1 = Monday … 7 = Sunday. */
+export type ReminderWeekday = 1 | 2 | 3 | 4 | 5 | 6 | 7;
+export type ReminderSchedule = 
+/** Once, at an absolute instant (ISO-8601, UTC). */
+{
+	kind: "once";
+	at: string;
+}
+/** Every chosen weekday at a local wall-clock time `HH:MM` (24-hour). Each
+ * device rings at that time in its own time zone; all seven days = daily. */
+ | {
+	kind: "weekly";
+	time: string;
+	weekdays: ReminderWeekday[];
+};
+/** The editable part of a reminder — what `reminder.created` / `reminder.updated` carry. */
+export type ReminderFields = {
+	title: string;
+	note?: string;
+	schedule: ReminderSchedule;
+	/** Rings as an alarm (overrides silent mode / focus where the platform allows) instead of a notification. */
+	alarm: boolean;
+	/** The book the reminder opens when its notification is tapped. Follows book merges; cleared when the book is removed. */
+	bookId?: string;
+};
+export type Reminder = ReminderFields & {
+	id: string;
+	enabled: boolean;
+	/** Who set it: the reader, the agent at the reader's request, or a plugin. */
+	origin: EventOrigin;
+	createdAt: string;
+	updatedAt: string;
+	/** The next time it rings on this device; absent when it never will again (a past one-off, or disabled). */
+	nextAt?: string;
 };
 export type MetadataContributor = {
 	name: string;
@@ -1899,8 +1960,16 @@ export type DomainEvent = DomainEventEnvelope<"backup.restoreChunk", {
 	localHour: number;
 	progress?: {
 		/** When this position was observed — a page turn's time, never a
-		 *  tick's. Defaults to `endedAt` when absent. */
+		 *  tick's. Defaults to `endedAt` when absent. The wall part of a
+		 *  hybrid logical clock reading, never behind anything the
+		 *  observing device's log held at the time. */
 		observedAt?: number;
+		/** That reading's counter: orders two observations of the same
+		 *  `observedAt`, so a turn made after seeing a peer's page wins even
+		 *  when this device's clock lags the peer's. Absent on events
+		 *  recorded before it existed, which order below any counted
+		 *  reading of the same millisecond. */
+		observedCounter?: number;
 		locator: string;
 		chapterHref?: string;
 		currentLocation?: number;
@@ -1984,6 +2053,15 @@ export type DomainEvent = DomainEventEnvelope<"backup.restoreChunk", {
 }> | DomainEventEnvelope<"bookmark.removed", {
 	bookmarkId: Id;
 	bookId: Id;
+}> | DomainEventEnvelope<"reminder.created", {
+	reminderId: Id;
+} & ReminderFields> | DomainEventEnvelope<"reminder.updated", {
+	reminderId: Id;
+} & ReminderFields> | DomainEventEnvelope<"reminder.enabledSet", {
+	reminderId: Id;
+	enabled: boolean;
+}> | DomainEventEnvelope<"reminder.removed", {
+	reminderId: Id;
 }> | DomainEventEnvelope<"aiConversation.started", 
 /** `bookId` absent on global (Context page) threads — additive change. */
 {
@@ -2226,8 +2304,13 @@ export type PluginScheduleReceipt = {
 export type SealedEventWire = {
 	id: string;
 	hlc: HlcStamp;
-	/** Envelope version — room to rotate algorithms/keys without a flag day. */
-	v: 1;
+	/**
+	 * Envelope version — room to rotate algorithms/keys without a flag day.
+	 * 1 seals the event itself. 2 seals a reference to the event's body, which
+	 * rides as a sealed blob because the event is larger than one record may be
+	 * (SYNC_MAX_EVENT_BYTES). The relay treats both as opaque records.
+	 */
+	v: 1 | 2;
 	/** 24-byte XChaCha20 nonce, base64. */
 	nonce: string;
 	ciphertext: string;
@@ -2245,8 +2328,14 @@ export type SyncTier = "free" | "sync" | "pro" | "max" | "staff";
 export type SyncTierLimits = {
 	/** Per single blob upload. */
 	maxBlobBytes: number | null;
-	/** Per account, total blob bytes. */
+	/** Per account, total bytes of FILES: book files, covers and fonts — every
+	 *  blob that is not reading data (`syncBlobLedger`). The plan's storage. */
 	maxAccountBlobBytes: number | null;
+	/** Per account, total bytes of READING DATA stored as blobs: bodies of
+	 *  events too large for one record and published projection checkpoints
+	 *  (`syncBlobLedger` "records"). A fair-use bound far above any reading
+	 *  life, never the plan's selling point: reading data syncs on every plan. */
+	maxAccountRecordBytes: number | null;
 	/** Per account, total events in the mailbox. */
 	maxAccountEvents: number | null;
 	/** Bundled-AI budget per month; 0 = BYOK only (free tier), null = unmetered. */
@@ -2285,7 +2374,11 @@ export type HostSyncSnapshot = {
 export type HostSyncAccount = {
 	tier: SyncTier;
 	hasBilling: boolean;
+	/** Book files, covers and fonts — the plan's storage. */
 	blobBytesUsed: number;
+	/** Reading data stored as blobs (long events' bodies, checkpoints); 0 from
+	 *  relays that predate this ledger and count it in `blobBytesUsed`. */
+	recordBytesUsed: number;
 	eventsUsed: number;
 	aiCreditsUsed: number;
 	limits: SyncTierLimits;
@@ -3534,7 +3627,8 @@ declare const CHANGE_AREAS: readonly [
 	"conversations",
 	"memory",
 	"settings",
-	"documents"
+	"documents",
+	"reminders"
 ];
 export type ChangeArea = (typeof CHANGE_AREAS)[number];
 export type ChangesQuery = {
@@ -5211,6 +5305,10 @@ export type PluginAnnotationsDomain = {
 		page(input?: AnnotationPageQuery): Promise<AnnotationPage>;
 		/** annotations >=1.1.0. Missing IDs return null; read failures reject. */
 		get(annotationId: string): Promise<PluginAnnotation | null>;
+		/** One bounded read, not a whole-collection export: it covers at most one page
+		 * (100 items, fewer when the 1 MiB page budget ends it sooner) and rejects with
+		 * `annotations/read-budget-exceeded` when more items match. Use `page` and
+		 * follow `nextCursor` for a collection that can grow past that. */
 		list(filter?: {
 			bookId?: string;
 			kind?: "highlight" | "note" | "ask";
@@ -5335,11 +5433,38 @@ export type PluginSettingsDomain = {
 		}): PluginDisposable;
 	};
 };
+/** Reminders 1.0: the reader's reminders and alarms (`reminders:read` / `reminders:write`).
+ * Reminders are library data: they sync, and each one rings on every device that receives
+ * reminders, computed in that device's time zone (`nextAt`). A plugin may change only the
+ * reminders it created (`reminders/not-owner`), and keeps at most 16 of its own still to
+ * ring, within the app's 64 (`reminders/limit`). A one-off must be in the future
+ * (`reminders/in-the-past`). Reminders a plugin created stay after it is uninstalled until
+ * the reader removes them. With a current/specified-book grant, reads list only the
+ * reminders of the granted book, and every write names that book (`bookId`). */
+export type PluginRemindersDomain = {
+	queries: {
+		/** Oldest first, each with when it next rings on this device. */
+		list(): Promise<Reminder[]>;
+		get(id: string): Promise<Reminder | null>;
+	};
+	commands?: {
+		create(input: ReminderFields): Promise<Reminder>;
+		/** Replaces the editable fields of one of this plugin's reminders. */
+		update(id: string, input: ReminderFields): Promise<Reminder>;
+		setEnabled(id: string, enabled: boolean): Promise<void>;
+		remove(id: string): Promise<void>;
+	};
+	events: {
+		/** A request to re-read after any reminder change, carrying no reminder data. */
+		observeInvalidation(handler: PluginObservationHandler<ProjectionInvalidation>): PluginDisposable;
+	};
+};
 export type PluginDomains = {
 	library?: PluginLibraryDomain;
 	reading?: PluginReadingDomain;
 	annotations?: PluginAnnotationsDomain;
 	conversations?: PluginConversationsDomain;
+	reminders?: PluginRemindersDomain;
 	/** Memory 2.8 supports current/specified-book grants for book-scoped search,
 	 * pages, inspect, mutations, classification, graphs/tasks and book context recipes.
 	 * Restricted queries must name exactly one authorized book scope; global profile
@@ -5744,7 +5869,10 @@ export type PluginSyncTransportSession = {
 	 *  object is already there — first writer wins. */
 	putMetaIfAbsent(name: string, bytes: Uint8Array): Promise<"stored" | "exists">;
 	listEventBatches(): Promise<PluginSyncBatchListing>;
-	getEventBatch(deviceId: string, index: number): Promise<SealedEventWire[]>;
+	/** One batch's envelopes; `null` when the listed batch cannot be read as a
+	 *  whole right now (absent, or only partly written). `[]` means the batch
+	 *  really holds no events, and the host moves past it for good. */
+	getEventBatch(deviceId: string, index: number): Promise<SealedEventWire[] | null>;
 	/** Append one immutable batch; must fail rather than overwrite an existing
 	 *  index. */
 	putEventBatch(deviceId: string, index: number, events: SealedEventWire[]): Promise<void>;
@@ -5757,7 +5885,7 @@ export type PluginSyncTransportSession = {
 export type PluginSyncTransport = {
 	/** Unique within the plugin. */
 	id: string;
-	/** Backend name shown in Settings → Data & Sync (e.g. "WebDAV"). */
+	/** Backend name shown in Settings → Account and Data & Sync (e.g. "WebDAV"). */
 	label: PluginText;
 	/**
 	 * Build a session from the plugin's CURRENT settings. Must not touch the
@@ -5986,7 +6114,27 @@ export type PluginInferenceInput = {
 	 * Text input including schema/retry feedback is limited to 262144 UTF-16 units per attempt. */
 	maxOutputChars?: number;
 };
+/** A system notification a plugin posts now. Title 1..120 and body up to 1000 UTF-16 units. */
+export type PluginNotification = {
+	title: string;
+	body?: string;
+	/** Within the book grant. A tap opens this book; without one, a tap opens the plugin's settings page. */
+	bookId?: string;
+};
 export type PluginHostServices = {
+	/** Notifications 1.0, requires service:notifications: one system notification now, on this
+	 * device only, titled "<plugin name>: <title>" by the host. `not-permitted` when the
+	 * reader has not allowed the app's notifications (mobile; desktop systems report no
+	 * permission to the app, so there `sent` means handed to the system, which may still
+	 * hide it). The host never asks on a plugin's behalf (Settings → Reminders does). At
+	 * most 6 per minute and 60 per hour per plugin (`plugin/notification-rate-limited`); a
+	 * malformed one rejects `plugin/notification-invalid`. To notify at a later time, or on
+	 * every device, set a reminder instead. */
+	notifications?: {
+		send(notification: PluginNotification): Promise<{
+			status: "sent" | "not-permitted";
+		}>;
+	};
 	storage: PluginStorage;
 	logging: PluginLoggingService;
 	secrets: {
