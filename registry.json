@@ -3,7 +3,7 @@
     {
       "id": "shelf-taxonomy",
       "name": "Shelf Taxonomy",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "description": "Your own multi-dimensional taxonomy for the shelf: create dimensions, build category trees inside each, and classify books per dimension. Each classification is a tag on the book, so it syncs to your other devices.",
       "author": "liyiming986",
       "minAppVersion": "0.7.0",

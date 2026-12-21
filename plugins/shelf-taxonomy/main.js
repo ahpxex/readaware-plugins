@@ -75,6 +75,50 @@ function accessProblem(ctx) {
 function noticeView(ctx, message) {
   return { kind: "markdown", title: T(ctx, "多维分类", "Taxonomy"), markdown: message };
 }
+async function liveView(ctx, build) {
+  return {
+    ...await build(),
+    live: {
+      subscribe(channel) {
+        let active = true;
+        let revision = 0;
+        let queued = false;
+        let running = Promise.resolve();
+        const publish = (event) => {
+          if (!active || queued)
+            return running;
+          queued = true;
+          running = running.then(async () => {
+            queued = false;
+            if (!active)
+              return;
+            try {
+              const { live: _live, onClose: _onClose, size: _size, ...view } = await build();
+              if (active)
+                await ctx.withEvent(event).services.ui.publishView(channel, { revision: ++revision, view });
+            } catch (error) {
+              await logWarning(ctx, "shelf-taxonomy.view-refresh-failed", error);
+            }
+          });
+          return running;
+        };
+        const storage = ctx.services.storage;
+        const subscriptions = [
+          storage.observeDocuments({ collection: DIMENSIONS, kind: "page" }, (_snapshot, event) => publish(event)),
+          storage.observeDocuments({ collection: CATEGORIES, kind: "page" }, (_snapshot, event) => publish(event)),
+          ...ctx.domains.library ? [ctx.domains.library.events.observeInvalidation((_change, event) => publish(event))] : []
+        ];
+        return {
+          dispose() {
+            active = false;
+            for (const subscription of subscriptions)
+              subscription.dispose();
+          }
+        };
+      }
+    }
+  };
+}
 async function listCollection(storage, name) {
   const collection = storage.collection(name);
   for (let attempt = 0;attempt < 3; attempt += 1) {
@@ -482,7 +526,10 @@ async function rememberDimension(ctx, dimensionId) {
     await logWarning(ctx, "remember-dimension-failed", error);
   }
 }
-async function rootView(ctx, requestedDimensionId) {
+function rootView(ctx, requestedDimensionId) {
+  return liveView(ctx, () => rootContent(ctx, requestedDimensionId));
+}
+async function rootContent(ctx, requestedDimensionId) {
   const problem = accessProblem(ctx);
   if (problem)
     return noticeView(ctx, problem);
@@ -653,7 +700,10 @@ function categoryActions(ctx, cat) {
     }
   ];
 }
-async function categoryView(ctx, categoryId) {
+function categoryView(ctx, categoryId) {
+  return liveView(ctx, () => categoryContent(ctx, categoryId));
+}
+async function categoryContent(ctx, categoryId) {
   const problem = accessProblem(ctx);
   if (problem)
     return noticeView(ctx, problem);
@@ -697,7 +747,10 @@ async function categoryView(ctx, categoryId) {
     ]
   };
 }
-async function assignPickerView(ctx, categoryId) {
+function assignPickerView(ctx, categoryId) {
+  return liveView(ctx, () => assignPickerContent(ctx, categoryId));
+}
+async function assignPickerContent(ctx, categoryId) {
   const problem = accessProblem(ctx);
   if (problem)
     return noticeView(ctx, problem);
@@ -735,7 +788,10 @@ async function assignPickerView(ctx, categoryId) {
     emptyText: T(ctx, "书架上没有书。", "The shelf is empty.")
   };
 }
-async function unclassifiedView(ctx, dimensionId) {
+function unclassifiedView(ctx, dimensionId) {
+  return liveView(ctx, () => unclassifiedContent(ctx, dimensionId));
+}
+async function unclassifiedContent(ctx, dimensionId) {
   const problem = accessProblem(ctx);
   if (problem)
     return noticeView(ctx, problem);
@@ -763,7 +819,10 @@ async function unclassifiedView(ctx, dimensionId) {
     emptyText: T(ctx, "这个维度里所有书都归类了。", "Everything is classified in this dimension.")
   };
 }
-async function bookView(ctx, bookId) {
+function bookView(ctx, bookId) {
+  return liveView(ctx, () => bookContent(ctx, bookId));
+}
+async function bookContent(ctx, bookId) {
   const problem = accessProblem(ctx);
   if (problem)
     return noticeView(ctx, problem);
@@ -813,7 +872,10 @@ async function bookView(ctx, bookId) {
     ]
   };
 }
-async function assignFlowView(ctx, bookId, surface) {
+function assignFlowView(ctx, bookId, surface) {
+  return liveView(ctx, () => assignFlowContent(ctx, bookId, surface));
+}
+async function assignFlowContent(ctx, bookId, surface) {
   const problem = accessProblem(ctx);
   if (problem)
     return noticeView(ctx, problem);
@@ -861,7 +923,10 @@ async function assignFlowView(ctx, bookId, surface) {
     })
   };
 }
-async function dimensionsView(ctx) {
+function dimensionsView(ctx) {
+  return liveView(ctx, () => dimensionsContent(ctx));
+}
+async function dimensionsContent(ctx) {
   const problem = accessProblem(ctx);
   if (problem)
     return noticeView(ctx, problem);
@@ -893,7 +958,10 @@ async function dimensionsView(ctx) {
     emptyText: T(ctx, "还没有维度。", "No dimensions yet.")
   };
 }
-async function dimensionDetailView(ctx, dimensionId) {
+function dimensionDetailView(ctx, dimensionId) {
+  return liveView(ctx, () => dimensionDetailContent(ctx, dimensionId));
+}
+async function dimensionDetailContent(ctx, dimensionId) {
   const problem = accessProblem(ctx);
   if (problem)
     return noticeView(ctx, problem);

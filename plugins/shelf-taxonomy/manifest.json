@@ -1,7 +1,7 @@
 {
   "id": "shelf-taxonomy",
   "name": "Shelf Taxonomy",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "schemaVersion": 2,
   "minAppVersion": "0.7.0",
   "requires": {

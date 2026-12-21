@@ -34,7 +34,10 @@ import type {
   PluginModule,
   PluginText,
   PluginTreeNode,
+  PluginDisposable,
+  PluginReactionEvent,
   PluginView,
+  PluginViewChannel,
   PluginViewResult,
 } from "@readaware/plugin-api";
 
@@ -172,6 +175,59 @@ function accessProblem(ctx: PluginContext): string | null {
 
 function noticeView(ctx: PluginContext, message: string): PluginView {
   return { kind: "markdown", title: T(ctx, "多维分类", "Taxonomy"), markdown: message };
+}
+
+/**
+ * A browsing view that stays current. The host keeps a covered view as it was
+ * and shows it unchanged on Back, so a category page left for "Add books"
+ * would still list no books. While a frame is visible it is subscribed, and it
+ * is rebuilt from the shelf whenever its books' tags or this plugin's
+ * dimensions and categories change, and once each time it becomes visible.
+ */
+async function liveView(ctx: PluginContext, build: () => Promise<PluginView>): Promise<PluginView> {
+  return {
+    ...(await build()),
+    live: {
+      subscribe(channel: PluginViewChannel): PluginDisposable {
+        let active = true;
+        let revision = 0;
+        let queued = false;
+        let running: Promise<void> = Promise.resolve();
+        // Rebuilds in order, folding the notifications that arrive while one
+        // is waiting into it. The returned promise holds the reaction lease of
+        // the change that caused it until the snapshot lands.
+        const publish = (event?: PluginReactionEvent): Promise<void> => {
+          if (!active || queued) return running;
+          queued = true;
+          running = running.then(async () => {
+            queued = false;
+            if (!active) return;
+            try {
+              const { live: _live, onClose: _onClose, size: _size, ...view } = await build();
+              if (active) await ctx.withEvent(event).services.ui.publishView(channel, { revision: ++revision, view });
+            } catch (error) {
+              await logWarning(ctx, "shelf-taxonomy.view-refresh-failed", error);
+            }
+          });
+          return running;
+        };
+        const storage = ctx.services.storage;
+        const subscriptions = [
+          storage.observeDocuments({ collection: DIMENSIONS, kind: "page" }, (_snapshot, event) => publish(event)),
+          storage.observeDocuments({ collection: CATEGORIES, kind: "page" }, (_snapshot, event) => publish(event)),
+          ...(ctx.domains.library
+            ? [ctx.domains.library.events.observeInvalidation((_change, event) => publish(event))]
+            : []),
+        ];
+        return {
+          dispose() {
+            active = false;
+            for (const subscription of subscriptions) subscription.dispose();
+          },
+        };
+      },
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -664,7 +720,11 @@ async function rememberDimension(ctx: PluginContext, dimensionId: string): Promi
 // Views
 // ---------------------------------------------------------------------------
 
-async function rootView(ctx: PluginContext, requestedDimensionId?: string): Promise<PluginView> {
+function rootView(ctx: PluginContext, requestedDimensionId?: string): Promise<PluginView> {
+  return liveView(ctx, () => rootContent(ctx, requestedDimensionId));
+}
+
+async function rootContent(ctx: PluginContext, requestedDimensionId?: string): Promise<PluginView> {
   const problem = accessProblem(ctx);
   if (problem) return noticeView(ctx, problem);
   const state = await loadState(ctx);
@@ -870,7 +930,11 @@ function categoryActions(ctx: PluginContext, cat: Category): PluginAction[] {
   ];
 }
 
-async function categoryView(ctx: PluginContext, categoryId: string): Promise<PluginView> {
+function categoryView(ctx: PluginContext, categoryId: string): Promise<PluginView> {
+  return liveView(ctx, () => categoryContent(ctx, categoryId));
+}
+
+async function categoryContent(ctx: PluginContext, categoryId: string): Promise<PluginView> {
   const problem = accessProblem(ctx);
   if (problem) return noticeView(ctx, problem);
   const state = await loadState(ctx);
@@ -917,7 +981,11 @@ async function categoryView(ctx: PluginContext, categoryId: string): Promise<Plu
   };
 }
 
-async function assignPickerView(ctx: PluginContext, categoryId: string): Promise<PluginView> {
+function assignPickerView(ctx: PluginContext, categoryId: string): Promise<PluginView> {
+  return liveView(ctx, () => assignPickerContent(ctx, categoryId));
+}
+
+async function assignPickerContent(ctx: PluginContext, categoryId: string): Promise<PluginView> {
   const problem = accessProblem(ctx);
   if (problem) return noticeView(ctx, problem);
   const state = await loadState(ctx);
@@ -962,7 +1030,11 @@ async function assignPickerView(ctx: PluginContext, categoryId: string): Promise
   };
 }
 
-async function unclassifiedView(ctx: PluginContext, dimensionId: string): Promise<PluginView> {
+function unclassifiedView(ctx: PluginContext, dimensionId: string): Promise<PluginView> {
+  return liveView(ctx, () => unclassifiedContent(ctx, dimensionId));
+}
+
+async function unclassifiedContent(ctx: PluginContext, dimensionId: string): Promise<PluginView> {
   const problem = accessProblem(ctx);
   if (problem) return noticeView(ctx, problem);
   const state = await loadState(ctx);
@@ -991,7 +1063,11 @@ async function unclassifiedView(ctx: PluginContext, dimensionId: string): Promis
   };
 }
 
-async function bookView(ctx: PluginContext, bookId: string): Promise<PluginView> {
+function bookView(ctx: PluginContext, bookId: string): Promise<PluginView> {
+  return liveView(ctx, () => bookContent(ctx, bookId));
+}
+
+async function bookContent(ctx: PluginContext, bookId: string): Promise<PluginView> {
   const problem = accessProblem(ctx);
   if (problem) return noticeView(ctx, problem);
   const state = await loadState(ctx);
@@ -1054,7 +1130,11 @@ async function bookView(ctx: PluginContext, bookId: string): Promise<PluginView>
  */
 type ClassifySurface = "dialog" | "page";
 
-async function assignFlowView(ctx: PluginContext, bookId: string, surface: ClassifySurface): Promise<PluginView> {
+function assignFlowView(ctx: PluginContext, bookId: string, surface: ClassifySurface): Promise<PluginView> {
+  return liveView(ctx, () => assignFlowContent(ctx, bookId, surface));
+}
+
+async function assignFlowContent(ctx: PluginContext, bookId: string, surface: ClassifySurface): Promise<PluginView> {
   const problem = accessProblem(ctx);
   if (problem) return noticeView(ctx, problem);
   const state = await loadState(ctx);
@@ -1103,7 +1183,11 @@ async function assignFlowView(ctx: PluginContext, bookId: string, surface: Class
   };
 }
 
-async function dimensionsView(ctx: PluginContext): Promise<PluginView> {
+function dimensionsView(ctx: PluginContext): Promise<PluginView> {
+  return liveView(ctx, () => dimensionsContent(ctx));
+}
+
+async function dimensionsContent(ctx: PluginContext): Promise<PluginView> {
   const problem = accessProblem(ctx);
   if (problem) return noticeView(ctx, problem);
   const state = await loadState(ctx);
@@ -1135,7 +1219,11 @@ async function dimensionsView(ctx: PluginContext): Promise<PluginView> {
   };
 }
 
-async function dimensionDetailView(ctx: PluginContext, dimensionId: string): Promise<PluginView> {
+function dimensionDetailView(ctx: PluginContext, dimensionId: string): Promise<PluginView> {
+  return liveView(ctx, () => dimensionDetailContent(ctx, dimensionId));
+}
+
+async function dimensionDetailContent(ctx: PluginContext, dimensionId: string): Promise<PluginView> {
   const problem = accessProblem(ctx);
   if (problem) return noticeView(ctx, problem);
   const state = await loadState(ctx);
