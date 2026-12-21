@@ -18,7 +18,7 @@ async function bookTags(app: LaunchedApp, title: string): Promise<Locator> {
   const back = app.getByRole("button", { name: "Back to shelf" });
   if (await back.isVisible()) await back.click();
   await app.getByRole("button", { name: `Info about ${title}` }).click();
-  return app.getByRole("dialog");
+  return app.getByRole("dialog", { name: "Book details" });
 }
 
 describe("Shelf Taxonomy", () => {
