@@ -9,8 +9,8 @@
  * built from a ReadAware checkout with `bun run --cwd apps/desktop
  * build:test-runtime`), for testing against an unreleased app.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
 export const RUNTIME_ENV = "READAWARE_TEST_RUNTIME";
@@ -85,21 +85,19 @@ export async function resolveRuntime(log: (line: string) => void = () => {}): Pr
         `build one from a ReadAware checkout and set ${RUNTIME_ENV} to its directory.`,
     );
   }
-  // Unpacked beside the cache under a fresh name, then moved in whole, so a
-  // download cut short never looks like a runtime.
+  // Downloaded and unpacked in a private directory beside the cache, then
+  // moved in whole, so a download cut short never looks like a runtime.
   mkdirSync(cacheDir(), { recursive: true });
-  const staging = join(cacheDir(), `.${name}-${process.pid}-${Date.now()}`);
-  mkdirSync(staging);
-  const archive = join(tmpdir(), `${name}-${process.pid}.tar.gz`);
-  await Bun.write(archive, response);
+  const staging = mkdtempSync(join(cacheDir(), `.${name}-`));
+  const archive = join(staging, `${name}.tar.gz`);
   try {
+    await Bun.write(archive, response);
     const tar = Bun.spawnSync(["tar", "-xzf", archive, "-C", staging]);
     if (tar.exitCode !== 0) throw new Error(`Unpacking ${archive} failed: ${tar.stderr.toString()}`);
     // Another run may have finished the same download first; either copy works.
     if (!existsSync(target)) renameSync(join(staging, name), target);
   } finally {
     rmSync(staging, { recursive: true, force: true });
-    rmSync(archive, { force: true });
   }
   return read(target);
 }
