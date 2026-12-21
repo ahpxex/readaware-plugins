@@ -25,12 +25,18 @@
  *    known app tokens, and font files that exist AND are fetchable (listed
  *    in the registry entry's `files`)
  *  - every folder under plugins/ is listed in the registry (no orphans)
+ *  - every plugin (and the template) has end-to-end tests: an
+ *    understudy.config.ts and an e2e/*.e2e.ts file that calls test(…) —
+ *    a comment, test.skip or test.todo does not count. CI runs them in the
+ *    ReadAware test runtime (bun run e2e); a listing or an update whose tests
+ *    are missing or failing is not merged
  *  - manifest examples in README.md, AGENTS.md and template/README.md pass
  *    the same contract checks, so the docs cannot drift from the release
  */
 import { readFileSync, readdirSync, existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import semver from "semver";
+import ts from "typescript";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -396,6 +402,40 @@ if (!Array.isArray(registry.plugins)) {
 }
 
 const seen = new Set();
+const TEST_FUNCTIONS = new Set(["test", "it"]);
+
+/** Whether the source calls `test(…)`, `it(…)` or their `.only`; a comment, `.skip` or `.todo` does not count. */
+function callsTest(file) {
+  const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
+  const isTestCall = (node) => {
+    if (!ts.isCallExpression(node)) return false;
+    const callee = node.expression;
+    if (ts.isIdentifier(callee)) return TEST_FUNCTIONS.has(callee.text);
+    return (
+      ts.isPropertyAccessExpression(callee) &&
+      ts.isIdentifier(callee.expression) &&
+      TEST_FUNCTIONS.has(callee.expression.text) &&
+      callee.name.text === "only"
+    );
+  };
+  const visit = (node) => isTestCall(node) || ts.forEachChild(node, visit) === true;
+  return visit(source);
+}
+
+/** A plugin is listed and updated only with end-to-end tests of its own (see AGENTS.md → Testing). */
+function checkEndToEndTests(label, dir) {
+  if (!existsSync(join(dir, "understudy.config.ts"))) {
+    problem(`${label}: no understudy.config.ts — end-to-end tests are required (AGENTS.md → Testing)`);
+  }
+  const e2e = join(dir, "e2e");
+  const files = existsSync(e2e) ? readdirSync(e2e).filter((file) => file.endsWith(".e2e.ts")) : [];
+  if (files.length === 0) {
+    problem(`${label}: no e2e/*.e2e.ts — end-to-end tests are required (AGENTS.md → Testing)`);
+  } else if (!files.some((file) => callsTest(join(e2e, file)))) {
+    problem(`${label}: e2e/ calls no test(…) — skipped or commented-out tests do not count`);
+  }
+}
+
 for (const entry of registry.plugins) {
   const label = `registry entry "${entry?.id ?? "?"}"`;
   if (typeof entry !== "object" || entry === null) {
@@ -479,6 +519,7 @@ for (const entry of registry.plugins) {
     manifest,
     new Set([main, ...(entry.files ?? []).filter((file) => typeof file === "string")]),
   );
+  checkEndToEndTests(`plugins/${entry.id}`, dir);
 }
 
 const pluginsDir = join(ROOT, "plugins");
@@ -497,6 +538,7 @@ try {
 } catch (error) {
   problem(`template/manifest.json is missing or invalid: ${error.message}`);
 }
+checkEndToEndTests("template", join(ROOT, "template"));
 
 // Manifest examples in the docs are copied verbatim; hold them to the same contract.
 for (const doc of ["README.md", "AGENTS.md", "template/README.md"]) {
