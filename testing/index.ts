@@ -134,8 +134,8 @@ export async function openPluginPage(app: LaunchedApp, name: string): Promise<Lo
 export async function runCommand(app: LaunchedApp, search: string, result: string | RegExp): Promise<void> {
   await app.keyboard.press("ControlOrMeta+K");
   const palette = app.getByRole("dialog", { name: "Search books, collections, commands…" });
-  await palette.getByRole("searchbox").fill(search);
-  await palette.getByRole("button", { name: result }).click();
+  await palette.getByRole("combobox").fill(search);
+  await palette.getByRole("option", { name: result }).click();
   await expect(palette).toHaveCount(0);
 }
 
