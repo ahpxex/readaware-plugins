@@ -10,7 +10,8 @@ disagree, this file and `types/` win.
 | --- | --- |
 | `types/plugin-api.d.ts` | The complete plugin contract of one ReadAware release (named in its header). Import it as `@readaware/plugin-api`, with `import type` only. |
 | `types/host-capabilities.json` | That release's capabilities: each domain, contribution, service and schema with its `version` and the `permissions` that unlock it (any one; empty means every plugin has it), plus `permissions`, `icons`, `builtInShortcuts`, and `themeTokens`. |
-| `template/` | A working skeleton with a test. Start every plugin from it. |
+| `template/` | A working skeleton with a unit test and an end-to-end test. Start every plugin from it. |
+| `testing/` | The end-to-end harness (`@readaware/plugin-testing`): the test runtime, installing the plugin, and helpers. |
 | `plugins/theme-schedule/` | A complete published plugin (settings, schedules, settings domain). |
 | `scripts/validate.mjs` | The registry validator; it applies the app's install checks against `host-capabilities.json`. |
 
@@ -26,12 +27,15 @@ cp -R template plugins/<id>                # folder name == manifest id
 # rename package.json "name" to readaware-plugin-<id>; replace README.md with one about the plugin
 # edit plugins/<id>/manifest.json and plugins/<id>/src/main.ts
 cd plugins/<id> && bun run build && cd -   # writes plugins/<id>/main.js
+# write plugins/<id>/e2e/*.e2e.ts (see Testing)
 # add the registry.json entry (see Publishing)
 bun run check                              # validate, typecheck, test, bundle check
+bun run e2e <id>                           # the end-to-end tests, in the real app
 ```
 
-`bun run check` at the repository root is exactly what CI runs (inside a
-plugin folder, `bun run typecheck` and `bun test` cover just that plugin). Do not hand-edit `main.js` or any
+`bun run check` and `bun run e2e` at the repository root are exactly what CI
+runs (inside a plugin folder, `bun run typecheck` and `bun test` cover just
+that plugin). Do not hand-edit `main.js` or any
 other plugin's files. With the Bun version in `.bun-version`, `bun run build`
 at the root rebuilds every plugin deterministically, so unchanged plugins stay
 byte-identical.
@@ -205,11 +209,76 @@ every field.
 
 ## Testing
 
-Tests are `src/*.test.ts`, run by `bun test`. Activate the plugin against a
-minimal fake `ctx` that records registrations, then call what was registered.
-Stub only what the code touches — `template/src/main.test.ts` is the pattern.
-Cover the success path, each error path, and that `activate()` itself has no
-side effects.
+A plugin has two kinds of tests, and both are required to list or update it.
+
+**Unit tests** are `src/*.test.ts`, run by `bun test`. Activate the plugin
+against a minimal fake `ctx` that records registrations, then call what was
+registered. Stub only what the code touches — `template/src/main.test.ts` is
+the pattern. Cover the success path, each error path, and that `activate()`
+itself has no side effects.
+
+**End-to-end tests** run the plugin in the real app. The validator rejects a
+plugin without `understudy.config.ts` and at least one `e2e/*.e2e.ts` that
+calls `test(…)` (a comment, `test.skip` or `test.todo` does not count), and
+CI runs them on every pull request; a listing or an update whose end-to-end
+tests fail is not merged. Each test drives the plugin's main flow the way a
+reader does and checks what the reader sees and what the plugin changed —
+not just that it installed. `template/e2e/main.e2e.ts` is the starting point;
+the plugins here are fuller examples.
+
+```bash
+bun run e2e <id>        # one plugin (bun run e2e alone runs all, then the template)
+```
+
+The tests run in the ReadAware **test runtime**: the app of the release
+`types/` describes (`appVersion` in `host-capabilities.json`), built for
+automation and published with that release. The first run downloads it to
+`~/Library/Caches/readaware-test-runtime`; set `READAWARE_TEST_RUNTIME` to a
+runtime directory to use another. It is macOS arm64 only for now. Each
+instance is isolated — a throwaway profile and a window that never takes
+focus — and the plugin is built from `src/` and
+installed from its folder through Settings → Plugins → Install plugin, with
+the permission prompt approved.
+
+`plugins/<id>/understudy.config.ts` is always:
+
+```ts
+import { pluginTestConfig } from "@readaware/plugin-testing";
+export default pluginTestConfig(import.meta.dir);
+```
+
+`@readaware/plugin-testing` (`testing/`) provides:
+
+| Helper | What it does |
+| --- | --- |
+| `launchWithPlugin(dir, { library })` | Starts an instance with these book files on the shelf and installs and enables the plugin in `dir`. One per test file, in `beforeAll`; close it in `afterAll`. |
+| `makeBook({ title, author, chapters })` | Writes a small EPUB for `library`. |
+| `openSettings(app, section)`, `openPluginPage(app, name)`, `closeSettings(app)` | Settings, and the plugin's own page there (its declared settings or registered page). |
+| `runCommand(app, search, result)` | Runs a command from the command palette. |
+| `appClock(app)` | The app's local time and zone. `bun test` runs in UTC, so never compute "now" in the test. |
+| `FakeWeb` | A local server for the plugin's network calls: `route("GET /path", response)`, `requested(path)`, `url(path)` for a URL setting, and `routeOrigins(app, ["https://api.example.com"])` for a service the plugin reaches at a fixed origin. |
+| `launchReadAware()`, `installPlugin(app, dir)` | The two halves of `launchWithPlugin`, e.g. for two devices or an install that fails. |
+| `expect`, `scratchDir`, `scratchFile`, `escapeRegExp` | Waiting assertions (`await expect(locator).toBeVisible()`), and temporary files. |
+
+A test never reaches a real service: serve what the plugin requests from a
+`FakeWeb`, through a URL setting or `routeOrigins`.
+
+Find elements by role and accessible name, as a reader or screen reader
+does: `app.getByRole("button", { name: "Create dimension" })`. Names match
+as case-insensitive substrings; pass `exact: true` when one name is part of
+another ("Save" and "Save access"). A plugin's toasts are `status` elements:
+`app.getByRole("status").filter({ hasText: "Saved." })`. Tests in one file
+share their app and run in order.
+
+To find the names, start an instance and look at it from the shell, inside
+the plugin folder:
+
+```bash
+bunx understudy launch -- --library /path/to/book.epub   # prints --session <file>
+bunx understudy --session <file> snapshot                # the accessibility tree
+bunx understudy --session <file> click 'role=button[name="More"]'
+bunx understudy --session <file> close
+```
 
 ## Worked example: a "Sync now" command
 
@@ -293,12 +362,12 @@ round fails. Its registry entry:
    every extra file the plugin loads (fonts, data) besides `main.js`, and,
    when the manifest has `translations`, the same map reduced to each
    locale's `name` and `description` (the marketplace list shows it).
-2. Commit `manifest.json`, `src/`, the built `main.js`, any assets, and the
-   registry entry.
-3. Run `bun run check`, then open a pull request that says what the plugin
-   does and why it needs each permission.
+2. Commit `manifest.json`, `src/`, the built `main.js`, `understudy.config.ts`,
+   `e2e/`, any assets, and the registry entry.
+3. Run `bun run check` and `bun run e2e <id>`, then open a pull request that
+   says what the plugin does and why it needs each permission.
 4. For an update, bump `version` in the manifest and the registry entry in the
-   same pull request.
+   same pull request, and make the end-to-end tests cover what changed.
 
 Review rejects permissions the code does not use, obfuscated or minified
 code, analytics or tracking, and remote code loading.
@@ -318,3 +387,5 @@ code, analytics or tracking, and remote code loading.
 - Not awaiting `storage.set()` before reporting success.
 - A `defaultShortcut` that collides with a built-in chord.
 - Editing `types/`, another plugin, or `main.js` by hand.
+- An end-to-end test that only checks the plugin installed, or that computes
+  the time of day in the test (it runs in UTC; use `appClock`).

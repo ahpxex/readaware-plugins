@@ -37,18 +37,24 @@ works too). Use Bun — the version in `.bun-version`.
    folder (just yours), and commit both `src/` and the built `main.js`.
 4. Add a matching entry to `registry.json` (sorted by id; `permissions` equal
    to the manifest's; `files` for any extra assets).
-5. Run `bun run check` — validate, typecheck, tests, and a rebuild that must
-   match the committed `main.js`. CI runs exactly this on your PR.
-6. Open a pull request describing what the plugin does and which permissions
+5. Write end-to-end tests in `e2e/*.e2e.ts` that drive the plugin's main
+   flow in the real app ([AGENTS.md → Testing](AGENTS.md#testing)); a plugin
+   without them is not listed.
+6. Run `bun run check` — validate, typecheck, tests, and a rebuild that must
+   match the committed `main.js` — and `bun run e2e <your-plugin-id>`, which
+   runs the end-to-end tests in the ReadAware test runtime (macOS arm64).
+   CI runs both on your PR.
+7. Open a pull request describing what the plugin does and which permissions
    it needs and why.
 
 Updates are the same flow: bump `version` in both `manifest.json` and
-`registry.json` in one PR.
+`registry.json` in one PR, with end-to-end tests that cover the change and pass.
 
 To try a plugin before publishing, open ReadAware → Settings → Plugins →
 Install plugin… and choose your plugin folder; reinstall after each build.
 
-`template/` is a commented TypeScript skeleton with a test.
+`template/` is a commented TypeScript skeleton with a unit test and an
+end-to-end test.
 `plugins/theme-schedule/` here, and the bundled first-party plugins in the app
 repository (`plugins/` there: dictionary, rss-reader, tts, sentence-reader,
 editorial-themes, webdav-sync), are the living examples of the full surface.
@@ -356,6 +362,8 @@ named in its header (`packages/plugin-types` in the app repository).
 - `main.js` must be built from the committed `src/` with `bun run build`
   (CI rebuilds and compares); keep it unminified so it stays readable.
 - No obfuscated code, no analytics/tracking, no remote code loading.
+- End-to-end tests that exercise what the plugin does, passing in CI, for
+  every listing and every update.
 
 Plugins run inside the app with the same access as the app itself —
 installation is a trust decision users make per plugin, and this repo's

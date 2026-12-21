@@ -1,6 +1,7 @@
 # Plugin template
 
-A commented TypeScript skeleton for a ReadAware plugin, with a test.
+A commented TypeScript skeleton for a ReadAware plugin, with a unit test and
+an end-to-end test.
 
 ## Start
 
@@ -14,7 +15,10 @@ A commented TypeScript skeleton for a ReadAware plugin, with a test.
    Capability versions for `requires` are in `types/host-capabilities.json`.
 3. Inside your folder: `bun run build` emits `main.js` (the module the app
    loads), `bun test` runs `src/*.test.ts`, and `bun run typecheck` typechecks.
-   `bun run check` at the repository root runs everything CI runs.
+   Rewrite `e2e/main.e2e.ts` to drive your plugin's main flow in the real app;
+   `bun run e2e <your-plugin-id>` at the repository root runs it. End-to-end
+   tests are required to publish (see AGENTS.md → Testing). `bun run check`
+   and `bun run e2e` at the repository root run everything CI runs.
 4. Install locally: ReadAware → Settings → Plugins → Install plugin…, choose
    your folder. Reinstall to pick up a new build.
 
