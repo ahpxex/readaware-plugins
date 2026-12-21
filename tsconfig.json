@@ -15,12 +15,20 @@
     "paths": {
       "@readaware/plugin-api": [
         "types/plugin-api.d.ts"
+      ],
+      "@readaware/plugin-testing": [
+        "testing/index.ts"
       ]
     }
   },
   "include": [
     "types",
+    "testing",
     "plugins/*/src",
-    "template/src"
+    "plugins/*/e2e",
+    "plugins/*/understudy.config.ts",
+    "template/src",
+    "template/e2e",
+    "template/understudy.config.ts"
   ]
 }

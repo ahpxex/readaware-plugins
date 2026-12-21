@@ -7,9 +7,11 @@
     "typecheck": "tsc --noEmit",
     "test": "bun test",
     "build": "bun scripts/build.mjs",
-    "check": "bun run validate && bun run typecheck && bun test && bun scripts/build.mjs --check"
+    "check": "bun run validate && bun run typecheck && bun test && bun scripts/build.mjs --check",
+    "e2e": "bun scripts/e2e.mjs"
   },
   "devDependencies": {
+    "@ahpx/understudy": "0.2.0",
     "@types/bun": "1.4.4",
     "semver": "7.8.5",
     "typescript": "~5.8.3"
