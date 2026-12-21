@@ -4,6 +4,8 @@
  * gets a 404 and is recorded too. Point the plugin at `url(…)` through its
  * settings, or send its fixed origins here with `routeOrigins`.
  */
+import type { LaunchedApp } from "@ahpx/understudy";
+
 export interface WebRequest {
   method: string;
   path: string;
@@ -39,6 +41,23 @@ export class FakeWeb {
   /** Answers `METHOD path` (or any method, for a bare path) with `handler`. */
   route(route: string, handler: Handler | Response): void {
     this.routes.set(route, typeof handler === "function" ? handler : () => handler.clone());
+  }
+
+  /**
+   * Sends the plugin's requests to these public origins (`https://api.example.com`)
+   * to this server instead, path and query kept, for a plugin whose service has
+   * no setting a test could point elsewhere. The plugin's network permission is
+   * still checked against the public URL first. Only an isolated test instance
+   * honours this, and only until its page reloads.
+   */
+  async routeOrigins(app: LaunchedApp, origins: string[]): Promise<void> {
+    const local = new URL(this.url("/")).origin;
+    await app.evaluate(
+      (routes) => {
+        (window as unknown as { __readawareOriginRoutes: Record<string, string> }).__readawareOriginRoutes = routes;
+      },
+      Object.fromEntries(origins.map((origin) => [origin, local])),
+    );
   }
 
   /** The requests made to `path`. */
