@@ -1,1 +1,3 @@
 node_modules/
+# Built by the template's end-to-end tests; a plugin copied from it commits its own.
+template/main.js
