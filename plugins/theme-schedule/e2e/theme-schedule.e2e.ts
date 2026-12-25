@@ -44,7 +44,7 @@ describe("Theme Schedule", () => {
     await closeSettings(app);
 
     // A theme picked by hand stands until the schedule is asked to apply.
-    const appearance = await openSettings(app, "Theme");
+    const appearance = await openSettings(app, "Appearance");
     await appearance.getByRole("button", { name: "Dark", exact: true }).click();
     await expect(html).toHaveAttribute("data-theme", "dark");
     await closeSettings(app);
@@ -61,7 +61,7 @@ describe("Theme Schedule", () => {
     await expect(enabled).not.toBeChecked();
     await closeSettings(app);
 
-    const appearance = await openSettings(app, "Theme");
+    const appearance = await openSettings(app, "Appearance");
     await appearance.getByRole("button", { name: "Dark", exact: true }).click();
     await closeSettings(app);
     await runCommand(app, "theme schedule", /^Theme Schedule: apply now/);

@@ -4,6 +4,9 @@ import { expect, type LaunchedApp, type Locator, launchWithPlugin, makeBook } fr
 
 const TAG_PREFIX = "分类·";
 
+/** The Travel category in the tree: its name says how many books it holds. */
+const TRAVEL = /^Travel, \d+$/;
+
 /** The taxonomy page, opened from the shelf's More menu where its header action lives. */
 async function openTaxonomy(app: LaunchedApp): Promise<void> {
   const back = app.getByRole("button", { name: "Back to shelf" });
@@ -45,9 +48,9 @@ describe("Shelf Taxonomy", () => {
     await app.getByRole("textbox", { name: "Category name" }).fill("Travel");
     await app.getByRole("button", { name: "Create category" }).click();
     const tree = app.getByRole("tree", { name: "Taxonomy · Genre" });
-    await expect(tree.getByRole("treeitem", { name: "Travel", exact: true })).toBeVisible();
+    await expect(tree.getByRole("treeitem", { name: TRAVEL })).toBeVisible();
 
-    await tree.getByRole("treeitem", { name: "Travel", exact: true }).click();
+    await tree.getByRole("treeitem", { name: TRAVEL }).click();
     await app.getByRole("button", { name: "Add books" }).click();
     await app.getByRole("button", { name: "The Long Road Ada Example", exact: true }).click();
     await expect(app.getByRole("status").filter({ hasText: "Added The Long Road" })).toBeVisible();
@@ -77,12 +80,12 @@ describe("Shelf Taxonomy", () => {
     await gardens.getByRole("button", { name: "Close", exact: true }).click();
 
     await openTaxonomy(app);
-    await expect(tree.getByRole("treeitem", { name: "Travel", exact: true })).toContainText("2");
+    await expect(tree.getByRole("treeitem", { name: "Travel, 2", exact: true })).toBeVisible();
   });
 
   test("renaming a category rewrites the tag on every book in it", async () => {
     await openTaxonomy(app);
-    await app.getByRole("tree", { name: "Taxonomy · Genre" }).getByRole("treeitem", { name: "Travel", exact: true }).click();
+    await app.getByRole("tree", { name: "Taxonomy · Genre" }).getByRole("treeitem", { name: TRAVEL }).click();
     await app.getByRole("button", { name: "Rename", exact: true }).click();
     await app.getByRole("textbox", { name: "Category name" }).fill("Journeys");
     await app.getByRole("button", { name: "Save", exact: true }).click();
