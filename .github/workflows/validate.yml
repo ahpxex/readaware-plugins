@@ -5,11 +5,17 @@ on:
   push:
     branches: [main]
 
+# Pull requests run contributors' code here: nothing in it needs to write.
+permissions:
+  contents: read
+
 jobs:
   validate:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: oven-sh/setup-bun@v2
         with:
           # The committed bundles are checked byte-for-byte; build with this Bun.
@@ -21,17 +27,16 @@ jobs:
   # Every plugin's end-to-end tests, run in the ReadAware test runtime of the
   # release types/ describes (a macOS arm64 build published with each
   # ReadAware release). A listing or update whose tests fail is not merged.
+  # The runtime is downloaded every time (26 MB) and checked against its pinned
+  # digest: a cache would be writable by the plugin code that runs after it.
   e2e:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
-      - name: Cache the test runtime
-        uses: actions/cache@v4
-        with:
-          path: ~/Library/Caches/readaware-test-runtime
-          key: readaware-test-runtime-${{ hashFiles('types/host-capabilities.json') }}
       - run: bun run e2e
