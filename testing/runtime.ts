@@ -3,7 +3,8 @@
  * end-to-end tests drive. Every ReadAware release attaches one
  * (ReadAware-test-runtime-<version>-<platform>.tar.gz); the harness uses the
  * one of the release `types/` describes, so a plugin is tested against the
- * app its contract comes from.
+ * app its contract comes from. A download runs only when its SHA-256 is the one
+ * runtimes.json pins (scripts/pin-runtime.mjs writes it).
  *
  * `READAWARE_TEST_RUNTIME` names an unpacked runtime directory instead (one
  * built from a ReadAware checkout with `bun run --cwd apps/desktop
@@ -11,7 +12,7 @@
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 
 export const RUNTIME_ENV = "READAWARE_TEST_RUNTIME";
 const ROOT = resolve(import.meta.dir, "..");
@@ -44,7 +45,36 @@ export function runtimePlatform(platform = process.platform, arch = process.arch
   return `${os}-${cpu}`;
 }
 
-function read(dir: string): TestRuntime {
+/** The SHA-256 the archive of this version and platform must have. */
+export function pinnedDigest(version: string, platform: string): string {
+  const pins = JSON.parse(readFileSync(join(ROOT, "testing/runtimes.json"), "utf8")) as Record<
+    string,
+    Record<string, string> | undefined
+  >;
+  const digest = pins[version]?.[platform];
+  if (!digest || !/^[0-9a-f]{64}$/.test(digest)) {
+    throw new Error(
+      `testing/runtimes.json pins no ReadAware ${version} test runtime for ${platform}: the release published none, ` +
+        "or `bun scripts/pin-runtime.mjs` has not run since `types/` moved to it.",
+    );
+  }
+  return digest;
+}
+
+export function verifyDigest(archive: Uint8Array, expected: string, url: string): void {
+  const actual = new Bun.CryptoHasher("sha256").update(archive).digest("hex");
+  if (actual !== expected) throw new Error(`${url} is not the pinned test runtime: SHA-256 ${actual}, not ${expected}`);
+}
+
+/** A file runtime.json names, which has to be inside the runtime. */
+function inside(dir: string, name: string): string {
+  const path = resolve(dir, name);
+  const from = relative(dir, path);
+  if (!from || from.startsWith("..") || isAbsolute(from)) throw new Error(`${dir}: ${name} is outside the runtime`);
+  return path;
+}
+
+export function readRuntime(dir: string): TestRuntime {
   const file = join(dir, "runtime.json");
   if (!existsSync(file)) throw new Error(`${dir} is not a ReadAware test runtime: it has no runtime.json`);
   const manifest = JSON.parse(readFileSync(file, "utf8")) as {
@@ -56,10 +86,10 @@ function read(dir: string): TestRuntime {
     ra: string;
   };
   if (manifest.format !== 1) throw new Error(`${file}: unsupported runtime format ${manifest.format}`);
-  return { ...manifest, dir, app: join(dir, manifest.app), ra: join(dir, manifest.ra) };
+  return { ...manifest, dir, app: inside(dir, manifest.app), ra: inside(dir, manifest.ra) };
 }
 
-/** Where downloaded runtimes are kept, one directory per version and platform. */
+/** Where downloaded runtimes are kept, one directory per version, platform and digest. */
 function cacheDir(): string {
   const base = process.env.XDG_CACHE_HOME ?? join(homedir(), process.platform === "darwin" ? "Library/Caches" : ".cache");
   return join(base, "readaware-test-runtime");
@@ -68,13 +98,14 @@ function cacheDir(): string {
 /** The runtime to test against: `READAWARE_TEST_RUNTIME`, or the contract's release, downloaded once. */
 export async function resolveRuntime(log: (line: string) => void = () => {}): Promise<TestRuntime> {
   const local = process.env[RUNTIME_ENV];
-  if (local) return read(resolve(local));
+  if (local) return readRuntime(resolve(local));
 
   const version = contractVersion();
   const platform = runtimePlatform();
   const name = `ReadAware-test-runtime-${version}-${platform}`;
-  const target = join(cacheDir(), name);
-  if (existsSync(join(target, "runtime.json"))) return read(target);
+  const digest = pinnedDigest(version, platform);
+  const target = join(cacheDir(), `${name}-${digest.slice(0, 16)}`);
+  if (existsSync(join(target, "runtime.json"))) return readRuntime(target);
 
   const url = `${RELEASES}/v${version}/${name}.tar.gz`;
   log(`Downloading the ReadAware ${version} test runtime…`);
@@ -85,13 +116,15 @@ export async function resolveRuntime(log: (line: string) => void = () => {}): Pr
         `build one from a ReadAware checkout and set ${RUNTIME_ENV} to its directory.`,
     );
   }
-  // Downloaded and unpacked in a private directory beside the cache, then
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  verifyDigest(bytes, digest, url);
+  // Unpacked in a private directory beside the cache, then
   // moved in whole, so a download cut short never looks like a runtime.
   mkdirSync(cacheDir(), { recursive: true });
   const staging = mkdtempSync(join(cacheDir(), `.${name}-`));
   const archive = join(staging, `${name}.tar.gz`);
   try {
-    await Bun.write(archive, response);
+    await Bun.write(archive, bytes);
     const tar = Bun.spawnSync(["tar", "-xzf", archive, "-C", staging]);
     if (tar.exitCode !== 0) throw new Error(`Unpacking ${archive} failed: ${tar.stderr.toString()}`);
     // Another run may have finished the same download first; either copy works.
@@ -99,5 +132,5 @@ export async function resolveRuntime(log: (line: string) => void = () => {}): Pr
   } finally {
     rmSync(staging, { recursive: true, force: true });
   }
-  return read(target);
+  return readRuntime(target);
 }

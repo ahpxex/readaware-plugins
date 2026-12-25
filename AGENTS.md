@@ -233,7 +233,8 @@ bun run e2e <id>        # one plugin (bun run e2e alone runs all, then the templ
 The tests run in the ReadAware **test runtime**: the app of the release
 `types/` describes (`appVersion` in `host-capabilities.json`), built for
 automation and published with that release. The first run downloads it to
-`~/Library/Caches/readaware-test-runtime`; set `READAWARE_TEST_RUNTIME` to a
+`~/Library/Caches/readaware-test-runtime`, after checking it against the digest
+in `testing/runtimes.json`; set `READAWARE_TEST_RUNTIME` to a
 runtime directory to use another. It is macOS arm64 only for now. Each
 instance is isolated — a throwaway profile and a window that never takes
 focus — and the plugin is built from `src/` and
