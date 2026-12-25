@@ -27,7 +27,8 @@
  *  - every folder under plugins/ is listed in the registry (no orphans)
  *  - `withdrawn` has the shape the app reads: a positive integer `revision`,
  *    and plugins by unique id with an exact version in `through`; what it
- *    withdraws is not listed at the same time
+ *    withdraws is not listed at the same time; a change of the list since the
+ *    base commit raises `revision`
  *  - every plugin (and the template) has end-to-end tests: an
  *    understudy.config.ts and an e2e/*.e2e.ts file that calls test(…) —
  *    a comment, test.skip or test.todo does not count. CI runs them in the
@@ -36,10 +37,12 @@
  *  - manifest examples in README.md, AGENTS.md and template/README.md pass
  *    the same contract checks, so the docs cannot drift from the release
  */
+import { spawnSync } from "node:child_process";
 import { readFileSync, readdirSync, existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import semver from "semver";
 import ts from "typescript";
+import { withdrawnChangeProblems, withdrawnProblems } from "./withdrawn.mjs";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -525,49 +528,20 @@ for (const entry of registry.plugins) {
   checkEndToEndTests(`plugins/${entry.id}`, dir);
 }
 
+for (const message of withdrawnProblems(registry)) problem(message);
+
 /**
- * The plugins ReadAware refuses to install and stops running (README →
- * Reports and withdrawals). An app that cannot read an entry skips it, and the
- * plugin keeps running, so a mistake here fails the check.
+ * The registry this change starts from: the commit CI names in REGISTRY_BASE,
+ * or origin/main in a checkout that has it. Null when neither is there.
  */
-function checkWithdrawn(withdrawn) {
-  if (typeof withdrawn !== "object" || withdrawn === null || Array.isArray(withdrawn)) {
-    problem("registry.json must have a withdrawn object with revision and plugins");
-    return;
-  }
-  for (const key of Object.keys(withdrawn)) {
-    if (!["revision", "plugins"].includes(key)) problem(`withdrawn: unknown field "${key}"`);
-  }
-  if (!Number.isSafeInteger(withdrawn.revision) || withdrawn.revision < 1) {
-    problem("withdrawn.revision must be a positive integer");
-  }
-  if (!Array.isArray(withdrawn.plugins)) {
-    problem("withdrawn.plugins must be an array");
-    return;
-  }
-  const ids = new Set();
-  for (const entry of withdrawn.plugins) {
-    if (typeof entry !== "object" || entry === null || !ID_PATTERN.test(entry.id ?? "")) {
-      problem(`withdrawn: ${JSON.stringify(entry)} needs the plugin's id`);
-      continue;
-    }
-    const label = `withdrawn "${entry.id}"`;
-    if (ids.has(entry.id)) problem(`${label}: listed twice`);
-    ids.add(entry.id);
-    for (const key of Object.keys(entry)) {
-      if (!["id", "through"].includes(key)) problem(`${label}: unknown field "${key}"`);
-    }
-    if ("through" in entry && semver.valid(entry.through) !== entry.through) {
-      problem(`${label}: through must be an exact version such as "1.2.0"`);
-      continue;
-    }
-    const listed = registry.plugins.find((plugin) => plugin?.id === entry.id);
-    if (listed && !(entry.through && semver.valid(listed.version) && semver.gt(listed.version, entry.through))) {
-      problem(`${label}: the registry still lists ${listed.version}; remove it or list a release after the withdrawn ones`);
-    }
-  }
+function baseRegistry() {
+  const base = process.env.REGISTRY_BASE;
+  const shown = spawnSync("git", ["show", `${base || "origin/main"}:registry.json`], { cwd: ROOT, encoding: "utf8" });
+  if (shown.status === 0) return JSON.parse(shown.stdout);
+  if (base) problem(`registry.json of the base commit ${base} cannot be read: ${shown.stderr.trim()}`);
+  return null;
 }
-checkWithdrawn(registry.withdrawn);
+for (const message of withdrawnChangeProblems(baseRegistry()?.withdrawn, registry.withdrawn)) problem(message);
 
 const pluginsDir = join(ROOT, "plugins");
 for (const folder of existsSync(pluginsDir) ? readdirSync(pluginsDir) : []) {
