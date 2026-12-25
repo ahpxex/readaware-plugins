@@ -1,7 +1,7 @@
 /**
- * ReadAware plugin API — the public contract of ReadAware 0.7.1.
+ * ReadAware plugin API — the public contract of ReadAware 0.7.2.
  *
- * GENERATED from ahpxex/read-aware at v0.7.1 (68700ed037b7) by
+ * GENERATED from ahpxex/read-aware at v0.7.2 (b016a20c1247) by
  * scripts/sync-plugin-dts.ts. Do not edit: regenerate for each app release.
  * Capability versions for `manifest.requires` are in ./host-capabilities.json.
  *
@@ -1219,7 +1219,7 @@ declare const DOMAIN_CATALOG: {
 		];
 	};
 	readonly conversations: {
-		readonly version: "1.7.0";
+		readonly version: "1.8.0";
 		readonly pluginAccess: readonly [
 			"read",
 			"write"
@@ -1238,7 +1238,7 @@ declare const DOMAIN_CATALOG: {
 		];
 	};
 	readonly reminders: {
-		readonly version: "1.0.0";
+		readonly version: "1.1.0";
 		readonly pluginAccess: readonly [
 			"read",
 			"write"
@@ -1262,7 +1262,7 @@ declare const CONTRIBUTION_CATALOG: {
 		readonly permission: null;
 	};
 	readonly selectionActions: {
-		readonly version: "1.2.0";
+		readonly version: "1.3.0";
 		readonly permission: null;
 	};
 	readonly headerActions: {
@@ -1370,7 +1370,7 @@ declare const HOST_SERVICE_CATALOG: {
 		readonly permission: null;
 	};
 	readonly maintenance: {
-		readonly version: "1.6.0";
+		readonly version: "1.7.0";
 		readonly permission: null;
 	};
 	readonly diagnostics: {
@@ -1405,22 +1405,28 @@ declare const HOST_SERVICE_CATALOG: {
 		readonly version: "1.0.0";
 		readonly permission: "service:notifications";
 	};
+	/** Built-in plugins only (rejected at activation otherwise): the provider of
+	 * this device's reminder delivery, which also manages every reminder. */
+	readonly reminderDelivery: {
+		readonly version: "1.0.0";
+		readonly permission: "reminders:manage";
+	};
 };
 export type HostServiceId = keyof typeof HOST_SERVICE_CATALOG;
 export type HostServicePermission = Exclude<(typeof HOST_SERVICE_CATALOG)[HostServiceId]["permission"], null>;
 declare const DECLARATIVE_SCHEMA_CATALOG: {
 	readonly views: {
-		readonly version: "1.14.0";
+		readonly version: "1.15.0";
 	};
 	readonly settings: {
-		readonly version: "1.0.0";
+		readonly version: "1.1.0";
 	};
 	readonly themes: {
 		readonly version: "1.0.0";
 	};
 };
 export type DeclarativeSchemaId = keyof typeof DECLARATIVE_SCHEMA_CATALOG;
-export type PluginPermission = Exclude<DomainPermission | ContributionPermission | HostServicePermission, "reader:modes">;
+export type PluginPermission = Exclude<DomainPermission | ContributionPermission | HostServicePermission, "reader:modes" | "reminders:manage">;
 export type BookmarkKind = "location" | "selection";
 /** Where a bookmark leads — a reading location without its book id (the
  * bookmark's own `bookId` owns that, and follows book merges). */
@@ -1861,6 +1867,10 @@ export type DomainEvent = DomainEventEnvelope<"backup.restoreChunk", {
 	finished: boolean;
 }> | DomainEventEnvelope<"book.removed", {
 	bookId: Id;
+}>
+/** A reader kept a book another device removed: the removals before it are void. */
+ | DomainEventEnvelope<"book.restored", {
+	bookId: Id;
 }> | DomainEventEnvelope<"collection.created", {
 	collectionId: Id;
 	name: string;
@@ -1901,8 +1911,8 @@ export type DomainEvent = DomainEventEnvelope<"backup.restoreChunk", {
 	blobKey: string;
 	/** OS/2 usWeightClass of the default instance (100–900). */
 	weight: number;
-	/** Variable fonts: the fvar `wght` axis upper bound, when present. */
-	weightMax?: number;
+	/** Variable fonts: the fvar `wght` axis upper bound, when present (null or absent otherwise). */
+	weightMax?: number | null;
 	italic: boolean;
 }>
 /**
@@ -2075,6 +2085,12 @@ export type DomainEvent = DomainEventEnvelope<"backup.restoreChunk", {
 	seq: number;
 	content: string;
 	model?: string;
+	/**
+	 * Where the reader was when asking (a book conversation's user turns;
+	 * Conversations 1.8): the chapter a question without a passage
+	 * belongs to, as the reader's chapter href.
+	 */
+	chapterHref?: string;
 	attachments?: Array<{
 		attachmentId: Id;
 		kind?: "selection";
@@ -2086,6 +2102,13 @@ export type DomainEvent = DomainEventEnvelope<"backup.restoreChunk", {
 		kind: "image";
 		cacheKey: string;
 		name: string;
+	}
+	/** Words of the reply `messageId` the question quotes (Conversations 1.8). */
+	 | {
+		attachmentId: Id;
+		kind: "quote";
+		text: string;
+		messageId: Id;
 	}>;
 }>
 /**
@@ -2097,6 +2120,37 @@ export type DomainEvent = DomainEventEnvelope<"backup.restoreChunk", {
 	conversationId: Id;
 }> | DomainEventEnvelope<"aiConversation.cleared", {
 	conversationId: Id;
+}>
+/**
+ * The reader marked words of a message (Conversations 1.8) — the reader's
+ * own emphasis inside the conversation, never one of the book's marks.
+ * `quote` is the marked text, `prefix` and `suffix` the text either side
+ * (at most 64 characters each), and `start` where the quote began in the
+ * message's text, a hint when the same words occur more than once.
+ * `style` is absent for a highlight. The mark goes with its message (`aiMessage.removed`) or a clear.
+ */
+ | DomainEventEnvelope<"aiMessage.marked", {
+	markId: Id;
+	conversationId: Id;
+	messageId: Id;
+	quote: string;
+	prefix: string;
+	suffix: string;
+	start: number;
+	color: HighlightColor;
+	style?: HighlightStyle;
+}>
+/** The reader recolored a mark, or turned it from a highlight to an underline or back (Conversations 1.8). */
+ | DomainEventEnvelope<"aiMessage.markChanged", {
+	markId: Id;
+	conversationId: Id;
+	messageId: Id;
+	color: HighlightColor;
+	style: HighlightStyle;
+}> | DomainEventEnvelope<"aiMessage.unmarked", {
+	markId: Id;
+	conversationId: Id;
+	messageId: Id;
 }>
 /**
  * A global thread's short title, written by the agent after its first
@@ -2825,13 +2879,16 @@ export type ReadingEmphasisRemoval = {
 	id: string;
 	removed: boolean;
 };
-export type HostUpdatePhase = "idle" | "checking" | "up-to-date" | "available" | "downloading" | "installing" | "permission-required" | "installer-open" | "error";
+export type HostUpdatePhase = "idle" | "checking" | "up-to-date" | "available" | "downloading" | "installing" | "permission-required" | "installer-open"
+/** Maintenance 1.7: installed; `availableVersion` runs once the app restarts. */
+ | "restart-required" | "error";
 export type HostUpdateState = {
 	phase: HostUpdatePhase;
 	currentVersion: string | null;
 	availableVersion: string | null;
 	progress: number | null;
-	errorStage: "check" | "install" | null;
+	/** `restart` (Maintenance 1.7): the app could not restart into an installed update, which stays installed. */
+	errorStage: "check" | "install" | "restart" | null;
 };
 declare const HOST_MAINTENANCE_SURFACES: readonly [
 	"updates",
@@ -4256,10 +4313,17 @@ export type PluginEditorView = {
  * real credentials belong in `ctx.services.secrets`, not in settings at all.
  *
  * `visibleWhen` renders the field only while another field of the same form
- * holds one of the given values (compared as strings). Hidden fields keep
+ * holds one of the given values (compared as strings; a `multiChoice` field
+ * matches while its selection includes one of them). Hidden fields keep
  * their stored values — this is how one settings object carries a value set
  * per variant (e.g. one voice per TTS provider) without the variants
  * overwriting each other.
+ *
+ * Declared constraints — `number` bounds, `date` bounds, `maxLength`,
+ * `minSelected` — are enforced by the host before `onSubmit` runs (Views
+ * 1.15): a violation stays on the form as a field error and the plugin never
+ * sees the values. Only fields that are visible when the form submits are
+ * checked; a hidden field keeps whatever it holds.
  *
  * Every user-visible string on a field (`label`, `helperText`,
  * `placeholder`, `description`, option labels) is a `PluginText`: a plain
@@ -4271,6 +4335,15 @@ export type PluginFormFieldBase = {
 		field: string;
 		equals: string | string[];
 	};
+	/**
+	 * `schemas.settings` 1.1, honored on `manifest.settings` fields: the value belongs to
+	 * this device and never syncs to the user's other devices — a server
+	 * address, a folder or an account name a connection is made with. The
+	 * plugin's other settings roam as before; a device that changes this one
+	 * changes it only for itself, and a value another device published before
+	 * the field was device-local is not adopted. Secret fields are always local.
+	 */
+	deviceLocal?: boolean;
 };
 /** One option of a select/choice field. */
 export type PluginSelectOption = {
@@ -4285,6 +4358,13 @@ export type PluginFormField = PluginFormFieldBase & ({
 	placeholder?: PluginText;
 	helperText?: PluginText;
 	inputMode?: "text" | "email" | "url" | "password";
+	/**
+	 * Longest accepted value in UTF-16 code units, a positive integer
+	 * (Views 1.15). The input stops typing there; a longer value — a
+	 * stored one, or an agent write — is a field error on every write
+	 * path, never silently truncated.
+	 */
+	maxLength?: number;
 } | {
 	kind: "textarea";
 	id: string;
@@ -4293,6 +4373,29 @@ export type PluginFormField = PluginFormFieldBase & ({
 	placeholder?: PluginText;
 	helperText?: PluginText;
 	rows?: number;
+	/** As on `text` (Views 1.15). */
+	maxLength?: number;
+} | {
+	/**
+	 * A calendar date (Views 1.15), rendered as three host-owned dropdowns
+	 * (year, month, day) in the order the app language writes a date —
+	 * never a typed date, for the reasons `time` gives. The stored value
+	 * is always `YYYY-MM-DD`: a civil date with no time zone (pair it
+	 * with a `time` field for a moment); an unset field is `""`.
+	 */
+	kind: "date";
+	id: string;
+	label: PluginText;
+	/** `YYYY-MM-DD`. A value that is not a real date renders unset. */
+	value?: string;
+	helperText?: PluginText;
+	/**
+	 * Earliest and latest acceptable dates, `YYYY-MM-DD`, inclusive. The
+	 * control offers only the years between them and keeps a pick inside
+	 * them; a set value outside them is a field error on every write path.
+	 */
+	min?: string;
+	max?: string;
 } | {
 	/**
 	 * A time of day, rendered as two host-owned dropdowns (hours,
@@ -4393,8 +4496,34 @@ export type PluginFormField = PluginFormFieldBase & ({
 		label: PluginText;
 		icon?: string;
 	}[];
+} | {
+	/**
+	 * Several options at once (Views 1.15) — weekdays, tags to include —
+	 * rendered as one labelled group of checkboxes. `choice` is its
+	 * single-pick sibling. The stored value is a `string[]` of option
+	 * values, always in the declared option order and without
+	 * duplicates; a value that names no option is dropped from a
+	 * declaration and rejected from a write.
+	 */
+	kind: "multiChoice";
+	id: string;
+	label: PluginText;
+	value?: string[];
+	/** Option values must be unique. */
+	options: PluginSelectOption[];
+	helperText?: PluginText;
+	/**
+	 * Fewest options that must stay selected, 0 to the option count;
+	 * fewer is a field error on submit and on every other write path.
+	 */
+	minSelected?: number;
 });
-export type PluginFormValues = Record<string, string | boolean | number>;
+/**
+ * A form's values keyed by field id: strings (text, textarea, time, date,
+ * select, choice), numbers, booleans (toggle, checkbox), and string lists
+ * (multiChoice, since Views 1.15).
+ */
+export type PluginFormValues = Record<string, string | boolean | number | string[]>;
 /**
  * Ordinary field drafts survive push/back within one host view session.
  * Root/live refreshes adopt unchanged defaults and preserve edited values.
@@ -4682,8 +4811,10 @@ export type PluginViewResult = void | undefined | null | {
 	close?: boolean | "all";
 	fieldErrors?: Record<string, string>;
 };
-/** Where a selection action was triggered from. */
-export type SelectionActionSource = "selection" | "annotation" | "navigator";
+/** Where a selection action was triggered from. `conversation` (since
+ * selectionActions 1.3) is words of the book's AI conversation: they are not
+ * the book's text, so `cfiRange`, `range` and `chapterHref` are null. */
+export type SelectionActionSource = "selection" | "annotation" | "navigator" | "conversation";
 export type SelectionActionInput = {
 	/** The whole selected text with whitespace runs collapsed — never truncated. For the
 	 * annotation and navigator sources, the annotation's or navigator unit's text. */
@@ -4722,7 +4853,7 @@ export type PluginActionRegistration = PluginDisposable & {
 	updateState(state: PluginActionState): Promise<PluginActionStateReceipt>;
 };
 /** Selection/annotation menu entry. May run silently, report a toast or open a view.
- * It appears on every source (selection, annotation, navigator); branch on
+ * It appears on every source (selection, annotation, navigator, conversation); branch on
  * `input.source` inside `run` when an action only makes sense on some. */
 export type PluginSelectionAction = {
 	state?: PluginActionState;
@@ -5010,11 +5141,13 @@ handler: (event: PluginDomainEvent<K>) => unknown, options?: {
 	ruleId?: string;
 }) => PluginDisposable;
 /** Book, source, metadata, and collection changes. */
-export type LibraryDomainEventType = "book.imported" | "book.metadataEdited" | "book.metadataExtracted" | "book.metadataProvided" | "book.tagsChanged" | "book.rated" | "tag.renamed" | "tag.removed" | "book.coverExtracted" | "book.coverChosen" | "book.coverProvided" | "book.merged" | "book.starred" | "book.removed" | "collection.created" | "collection.renamed" | "collection.removed" | "book.addedToCollection" | "book.removedFromCollection";
+export type LibraryDomainEventType = "book.imported" | "book.metadataEdited" | "book.metadataExtracted" | "book.metadataProvided" | "book.tagsChanged" | "book.rated" | "tag.renamed" | "tag.removed" | "book.coverExtracted" | "book.coverChosen" | "book.coverProvided" | "book.merged" | "book.starred" | "book.removed" | "book.restored" | "collection.created" | "collection.renamed" | "collection.removed" | "book.addedToCollection" | "book.removedFromCollection";
 export type AnnotationDomainEventType = "highlight.created" | "highlight.recolored" | "highlight.removed" | "note.created" | "note.updated" | "note.removed" | "ask.recorded" | "ask.removed";
 export type ConversationDomainEventType = "aiConversation.started" | "aiMessage.appended" | "aiMessage.removed" | "aiConversation.cleared"
 /** Conversations 1.7: a global thread was given its generated title. */
- | "aiConversation.titled";
+ | "aiConversation.titled"
+/** Conversations 1.8: the reader marked words of a message, changed the mark, or took it back. */
+ | "aiMessage.marked" | "aiMessage.markChanged" | "aiMessage.unmarked";
 export type PluginBook = BookSummary;
 export type PluginCollection = CollectionSummary;
 export type PluginHighlight = HighlightItem;
@@ -5440,7 +5573,18 @@ export type PluginSettingsDomain = {
  * ring, within the app's 64 (`reminders/limit`). A one-off must be in the future
  * (`reminders/in-the-past`). Reminders a plugin created stay after it is uninstalled until
  * the reader removes them. With a current/specified-book grant, reads list only the
- * reminders of the granted book, and every write names that book (`bookId`). */
+ * reminders of the granted book, and every write names that book (`bookId`).
+ *
+ * Reminders 1.1: with `reminders:manage` as well (built-in plugins only), a plugin may
+ * change any reminder and has no share of its own (the app's 64 still apply), and each
+ * command takes a last `{ as }` naming whose act it records: the reader's (`"reader"`,
+ * the default) or the Agent's (`"agent"`). What it creates shows as the reader's or the
+ * Agent's, never as the plugin's. Without `reminders:manage`, `as` rejects
+ * `reminders/invalid-input`; under a current/specified-book grant, `reminders:manage`
+ * widens nothing. */
+export type PluginReminderWriteOptions = {
+	as?: "reader" | "agent";
+};
 export type PluginRemindersDomain = {
 	queries: {
 		/** Oldest first, each with when it next rings on this device. */
@@ -5448,11 +5592,11 @@ export type PluginRemindersDomain = {
 		get(id: string): Promise<Reminder | null>;
 	};
 	commands?: {
-		create(input: ReminderFields): Promise<Reminder>;
-		/** Replaces the editable fields of one of this plugin's reminders. */
-		update(id: string, input: ReminderFields): Promise<Reminder>;
-		setEnabled(id: string, enabled: boolean): Promise<void>;
-		remove(id: string): Promise<void>;
+		create(input: ReminderFields, options?: PluginReminderWriteOptions): Promise<Reminder>;
+		/** Replaces the editable fields of one of this plugin's reminders (any reminder with `reminders:manage`). */
+		update(id: string, input: ReminderFields, options?: PluginReminderWriteOptions): Promise<Reminder>;
+		setEnabled(id: string, enabled: boolean, options?: PluginReminderWriteOptions): Promise<void>;
+		remove(id: string, options?: PluginReminderWriteOptions): Promise<void>;
 	};
 	events: {
 		/** A request to re-read after any reminder change, carrying no reminder data. */
