@@ -73,5 +73,9 @@
         "sync:transport"
       ]
     }
-  ]
+  ],
+  "withdrawn": {
+    "revision": 1,
+    "plugins": []
+  }
 }

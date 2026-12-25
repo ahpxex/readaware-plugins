@@ -368,3 +368,29 @@ named in its header (`packages/plugin-types` in the app repository).
 Plugins run inside the app with the same access as the app itself —
 installation is a trust decision users make per plugin, and this repo's
 review is the community's first line of defense.
+
+## Reports and withdrawals
+
+Readers report a plugin from the app, on its marketplace entry or its page
+under Settings → Plugins; the plugin's page on
+[readaware.app/plugins](https://readaware.app/plugins/) has a link for it too.
+Reports go to the maintainers, not to the plugin's author.
+
+A plugin that harms devices or data, misuses personal information, is offensive
+or illegal, or does not do what it says is withdrawn: its entry leaves
+`plugins`, and its id goes into `registry.json`'s `withdrawn` list.
+
+```json
+"withdrawn": {
+  "revision": 2,
+  "plugins": [{ "id": "bad-plugin" }, { "id": "fixed-plugin", "through": "1.2.0" }]
+}
+```
+
+- ReadAware neither installs nor runs a withdrawn plugin, wherever its files
+  came from, and tells the reader why it stopped.
+- `through` is the last bad release: a newer one runs. Without it, every release
+  is withdrawn.
+- Raise `revision` with every change of the list, also when an entry leaves it.
+  The app keeps the list with the highest revision it has seen, so a change
+  without a higher one can be undone by a mirror that still serves the old list.

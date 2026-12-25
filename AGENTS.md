@@ -373,6 +373,9 @@ round fails. Its registry entry:
 Review rejects permissions the code does not use, obfuscated or minified
 code, analytics or tracking, and remote code loading.
 
+Leave `withdrawn` in `registry.json` alone: it is the maintainers' list of
+plugins taken down after a report (README → Reports and withdrawals).
+
 ## Common mistakes
 
 - Copying `requires` versions from an old example instead of

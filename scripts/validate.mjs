@@ -25,6 +25,9 @@
  *    known app tokens, and font files that exist AND are fetchable (listed
  *    in the registry entry's `files`)
  *  - every folder under plugins/ is listed in the registry (no orphans)
+ *  - `withdrawn` has the shape the app reads: a positive integer `revision`,
+ *    and plugins by unique id with an exact version in `through`; what it
+ *    withdraws is not listed at the same time
  *  - every plugin (and the template) has end-to-end tests: an
  *    understudy.config.ts and an e2e/*.e2e.ts file that calls test(…) —
  *    a comment, test.skip or test.todo does not count. CI runs them in the
@@ -521,6 +524,50 @@ for (const entry of registry.plugins) {
   );
   checkEndToEndTests(`plugins/${entry.id}`, dir);
 }
+
+/**
+ * The plugins ReadAware refuses to install and stops running (README →
+ * Reports and withdrawals). An app that cannot read an entry skips it, and the
+ * plugin keeps running, so a mistake here fails the check.
+ */
+function checkWithdrawn(withdrawn) {
+  if (typeof withdrawn !== "object" || withdrawn === null || Array.isArray(withdrawn)) {
+    problem("registry.json must have a withdrawn object with revision and plugins");
+    return;
+  }
+  for (const key of Object.keys(withdrawn)) {
+    if (!["revision", "plugins"].includes(key)) problem(`withdrawn: unknown field "${key}"`);
+  }
+  if (!Number.isSafeInteger(withdrawn.revision) || withdrawn.revision < 1) {
+    problem("withdrawn.revision must be a positive integer");
+  }
+  if (!Array.isArray(withdrawn.plugins)) {
+    problem("withdrawn.plugins must be an array");
+    return;
+  }
+  const ids = new Set();
+  for (const entry of withdrawn.plugins) {
+    if (typeof entry !== "object" || entry === null || !ID_PATTERN.test(entry.id ?? "")) {
+      problem(`withdrawn: ${JSON.stringify(entry)} needs the plugin's id`);
+      continue;
+    }
+    const label = `withdrawn "${entry.id}"`;
+    if (ids.has(entry.id)) problem(`${label}: listed twice`);
+    ids.add(entry.id);
+    for (const key of Object.keys(entry)) {
+      if (!["id", "through"].includes(key)) problem(`${label}: unknown field "${key}"`);
+    }
+    if ("through" in entry && semver.valid(entry.through) !== entry.through) {
+      problem(`${label}: through must be an exact version such as "1.2.0"`);
+      continue;
+    }
+    const listed = registry.plugins.find((plugin) => plugin?.id === entry.id);
+    if (listed && !(entry.through && semver.valid(listed.version) && semver.gt(listed.version, entry.through))) {
+      problem(`${label}: the registry still lists ${listed.version}; remove it or list a release after the withdrawn ones`);
+    }
+  }
+}
+checkWithdrawn(registry.withdrawn);
 
 const pluginsDir = join(ROOT, "plugins");
 for (const folder of existsSync(pluginsDir) ? readdirSync(pluginsDir) : []) {
