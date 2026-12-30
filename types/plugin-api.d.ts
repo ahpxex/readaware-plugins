@@ -1,7 +1,7 @@
 /**
- * ReadAware plugin API — the public contract of ReadAware 0.7.2.
+ * ReadAware plugin API — the public contract of ReadAware 0.8.0.
  *
- * GENERATED from ahpxex/read-aware at v0.7.2 (b016a20c1247) by
+ * GENERATED from ahpxex/read-aware at v0.8.0 (474c41c63cc8) by
  * scripts/sync-plugin-dts.ts. Do not edit: regenerate for each app release.
  * Capability versions for `manifest.requires` are in ./host-capabilities.json.
  *
@@ -1219,7 +1219,7 @@ declare const DOMAIN_CATALOG: {
 		];
 	};
 	readonly conversations: {
-		readonly version: "1.8.0";
+		readonly version: "1.9.0";
 		readonly pluginAccess: readonly [
 			"read",
 			"write"
@@ -1262,7 +1262,7 @@ declare const CONTRIBUTION_CATALOG: {
 		readonly permission: null;
 	};
 	readonly selectionActions: {
-		readonly version: "1.3.0";
+		readonly version: "1.4.0";
 		readonly permission: null;
 	};
 	readonly headerActions: {
@@ -1416,7 +1416,7 @@ export type HostServiceId = keyof typeof HOST_SERVICE_CATALOG;
 export type HostServicePermission = Exclude<(typeof HOST_SERVICE_CATALOG)[HostServiceId]["permission"], null>;
 declare const DECLARATIVE_SCHEMA_CATALOG: {
 	readonly views: {
-		readonly version: "1.15.0";
+		readonly version: "1.16.0";
 	};
 	readonly settings: {
 		readonly version: "1.1.0";
@@ -1859,8 +1859,8 @@ export type DomainEvent = DomainEventEnvelope<"backup.restoreChunk", {
 /**
  * The reader DECLARED the book finished, which is not the same fact as the
  * position reaching the end: a book can be finished with pages skipped, and
- * reaching 100% is not a commitment. `book.progressed` carries a derived
- * status; this carries the user's own.
+ * arriving at 100% finishes it only until the reader says otherwise.
+ * `book.progressed` carries a derived status; this carries the user's own.
  */
  | DomainEventEnvelope<"book.finished", {
 	bookId: Id;
@@ -2091,6 +2091,12 @@ export type DomainEvent = DomainEventEnvelope<"backup.restoreChunk", {
 	 * belongs to, as the reader's chapter href.
 	 */
 	chapterHref?: string;
+	/**
+	 * The question an assistant message answers (Conversations 1.9). In a
+	 * transcript two devices wrote at the same time it keeps the two
+	 * together; without its question the answer is no part of it.
+	 */
+	questionId?: Id;
 	attachments?: Array<{
 		attachmentId: Id;
 		kind?: "selection";
@@ -3102,7 +3108,7 @@ export type ReaderFocusReceipt = ReaderFocusOutcome & {
 export type ModelReadingContext = {
 	selection?: string;
 	surrounding?: string;
-	/** Reject before inference if any named fragment is withheld; never guess it. */
+	/** Reject before inference if any named fragment is missing or empty; never guess it. */
 	required?: Array<"selection" | "surrounding">;
 };
 /** One-shot response metadata, not an invoice or an application-wide budget. */
@@ -3707,6 +3713,13 @@ export type ChangesPage = {
 	cursor: string;
 	hasMore: boolean;
 };
+/**
+ * Whether words a reader selected are a term to explain or a text to translate.
+ * A word, a name and an idiom are a `phrase`; a sentence and anything longer is
+ * a `passage`. Counted in words, which every script has once its text is
+ * segmented, so the rule is the same for "kick the bucket" and 「守株待兔」.
+ */
+export type TextExtent = "phrase" | "passage";
 /** The small reader contract used by the paged search helper. */
 export type BookLocationSearchPageReader = (input: BookLocationSearch, options?: {
 	signal?: AbortSignal;
@@ -3999,7 +4012,7 @@ export type PluginAppThemeTokens = {
 };
 /**
  * The six-color palette a reader theme paints book pages with — the same
- * vocabulary the built-in light/warm/dark page colors use. All six are
+ * vocabulary the built-in light/warm/sepia/dark page colors use. All six are
  * required: book pages have no polarity fallback to inherit from.
  */
 export type PluginReaderPalette = {
@@ -4630,7 +4643,7 @@ export type PluginBlock =
 	variant?: "body" | "caption" | "eyebrow" | "heading";
 	tone?: "default" | "muted" | "subtle";
 }
-/** A section header: quiet eyebrow caption over an optional line of text. */
+/** A section title over an optional line of text. */
  | {
 	kind: "heading";
 	text: string;
@@ -4656,6 +4669,32 @@ export type PluginBlock =
 	kind: "quote";
 	text: string;
 	caption?: string;
+}
+/**
+ * Views 1.16: a text and its counterpart part by part, such as a passage and
+ * its translation sentence by sentence. The host sets each pair side by side
+ * where there is room and one under the other where there is not. A part
+ * without `target` has none yet; `pending` shows that the next one is on its way.
+ */
+ | {
+	kind: "parallelText";
+	/** At most 1000 parts. */
+	parts: {
+		source: string;
+		target?: string;
+	}[];
+	/** BCP-47 tag of the counterparts, for their fonts and line breaking. */
+	targetLanguage?: string;
+	pending?: boolean;
+	/**
+	 * Lets the reader take words out of the source: one by pressing it, several
+	 * by selecting them and pressing `label`. The view this returns opens in a
+	 * small card beside the words, with the text still in sight.
+	 */
+	pick?: {
+		label: string;
+		onPick: (words: PluginPickedWords) => PluginViewResult | Promise<PluginViewResult>;
+	};
 }
 /** A row of host buttons; each runs like any other contribution outcome. */
  | {
@@ -4727,6 +4766,14 @@ export type PluginBlock =
 	cells: PluginRowCell[];
 	align?: "start" | "center" | "baseline";
 } | PluginListView | PluginTableView | PluginTreeView | PluginImageView | PluginEditorView | PluginFormView;
+/** Words taken out of a `parallelText` block's source. */
+export type PluginPickedWords = {
+	/** Whole words, as the source writes them. */
+	text: string;
+	/** The part or parts of the source they stand in. */
+	context: string;
+	extent: TextExtent;
+};
 export type PluginColumnCell = {
 	weight?: number;
 	minWidth?: "compact" | "standard" | "wide";
@@ -4832,6 +4879,9 @@ export type SelectionActionInput = {
 		author?: string;
 	};
 	source: SelectionActionSource;
+	/** Since selectionActions 1.4: whether `text` is a word or an expression (`phrase`), or a
+	 * sentence or more (`passage`), by the rule the host names a `passage` action by. */
+	extent?: TextExtent;
 };
 /** Full presentation snapshot. Hidden or disabled actions reject new execution.
  * revision is a non-negative safe integer; initial omission defaults to 0/true/true.
@@ -4860,6 +4910,12 @@ export type PluginSelectionAction = {
 	id: string;
 	title: PluginText;
 	icon?: string;
+	/** Since selectionActions 1.4: what the action is called where it acts on a sentence or
+	 * more (`input.extent` is "passage"), when that is another thing than for a word. */
+	passage?: {
+		title: PluginText;
+		icon?: string;
+	};
 	/** Optional host semantic used by the matching keyboard command. */
 	role?: "lookup";
 	/** Opens the host Dialog immediately in a loading state before `run` resolves. */
@@ -6241,7 +6297,7 @@ export type PluginInferenceInput = {
 	 * only turn thinking off, never on or up. Models that cannot disable thinking
 	 * still think. Omit it to keep the user's setting. */
 	thinking?: "off";
-	/** Keep book fragments here: host privacy filtering and live revocation apply. */
+	/** Keep book fragments here: the host marks them as book text, apart from the instructions. */
 	readingContext?: ModelReadingContext;
 	/** Cancellation reaches host inference; no remote rollback guarantee. */
 	signal?: AbortSignal;
