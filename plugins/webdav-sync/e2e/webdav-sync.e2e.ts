@@ -19,16 +19,12 @@ const TITLE = "The Long Road";
 const AUTHOR = "Ada Example";
 
 /** A finished sync with nothing waiting to send; a transport syncs only on request. */
-const SYNCED = /^Last synced [^·]+(?: · Syncs only when you press Sync now)?$/;
+const SYNCED = /^Last synced [^.]+\.(?: Syncs only when you press Sync now\.)?$/;
 
-/** The description under the page's sync "Status" row: progress, the last sync, or an error. */
-function syncStatus(app: LaunchedApp, settings: Locator): Locator {
-  return settings
-    .locator("div")
-    .filter({ has: app.getByText("Status", { exact: true }) })
-    .last()
-    .locator("p")
-    .nth(1);
+/** The line under the heading of the page's Sync section: progress, the last sync, or an error. */
+function syncStatus(settings: Locator): Locator {
+  // A paragraph has no accessible name; the line is the section's first.
+  return settings.getByRole("region", { name: "Sync", exact: true }).locator("p").first();
 }
 
 /**
@@ -54,7 +50,7 @@ async function connect(app: LaunchedApp, dav: FakeWebdav, remote: "fresh" | "exi
   if (remote === "existing") {
     await passphrase.fill("not the passphrase");
     await dialog.getByRole("button", { name: "Connect" }).click();
-    await expect(dialog).toContainText("That passphrase doesn't match this server's data.");
+    await expect(dialog).toContainText("That passphrase doesn’t match this server’s data.");
   }
   await passphrase.fill(PASSPHRASE);
   await dialog.getByRole("button", { name: "Connect" }).click();
@@ -64,7 +60,7 @@ async function connect(app: LaunchedApp, dav: FakeWebdav, remote: "fresh" | "exi
   }
   await expect(dialog).toHaveCount(0, { timeout: 30_000 });
   await expect(settings.getByText(`WebDAV · ${USERNAME}@${new URL(dav.url).host}/dav/ReadAware`)).toBeVisible();
-  await expect(syncStatus(app, settings)).toHaveText(SYNCED, { timeout: 30_000 });
+  await expect(syncStatus(settings)).toHaveText(SYNCED, { timeout: 30_000 });
   await closeSettings(app);
 }
 
@@ -76,7 +72,7 @@ async function syncNow(app: LaunchedApp): Promise<void> {
     await expect(button).toBeEnabled({ timeout: 30_000 });
     await button.click();
     await expect(button).toBeEnabled({ timeout: 30_000 });
-    await expect(syncStatus(app, settings)).toHaveText(SYNCED, { timeout: 2_000 });
+    await expect(syncStatus(settings)).toHaveText(SYNCED, { timeout: 2_000 });
   }).toPass({ timeout: 60_000 });
   await closeSettings(app);
 }
